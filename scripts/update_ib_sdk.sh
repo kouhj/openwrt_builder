@@ -92,11 +92,33 @@ echo "Build decision matrix"
 echo "SNAPSHOT_LIST_STATUS=$SNAPSHOT_LIST_STATUS KOUHJ_SRC_UPDATED=$KOUHJ_SRC_UPDATED"
 echo "----------------------------------------------------------------"
 
+# OpenWrt fetches package sources through the SDK's dl/ cache. When the SDK
+# directory is reused (BUILD_NEEDED=no below) that cache must still be complete:
+# a package that has to be rebuilt would otherwise try to download its source
+# from the internet again. Seed it from the local download cache.
+ensure_sdk_dl_cache() {
+  local f
+  [ -n "${OPENWRT_SDK_DIR}" ] && [ -d "${OPENWRT_SDK_DIR}" ] || return 0
+  mkdir -p "${OPENWRT_SDK_DIR}/dl"
+
+  # On a fresh SDK the project's git-based source cache has to be fetched once.
+  if [ ! -d "${OPENWRT_SDK_DIR}/dl/.git" ] && [ -z "$(ls -A "${OPENWRT_SDK_DIR}/dl" 2>/dev/null)" ]; then
+    ( cd "${OPENWRT_SDK_DIR}" && git clone https://github.com/kouhj/dl_cache.git dl )
+  fi
+
+  [ -d "${MY_DOWNLOAD_DIR}/sdk" ] || return 0
+  for f in "${MY_DOWNLOAD_DIR}/sdk/"*; do
+    [ -f "${f}" ] || continue
+    [ -e "${OPENWRT_SDK_DIR}/dl/$(basename "${f}")" ] || cp -a "${f}" "${OPENWRT_SDK_DIR}/dl/"
+  done
+}
+
 BUILD_NEEDED='yes'
 if [ "$SNAPSHOT_LIST_STATUS" -eq 1 ] && [ "$KOUHJ_SRC_UPDATED" -eq 0 ]; then
   # No remote file change and no private source change: nothing to rebuild.
   BUILD_NEEDED='no'
   persistent_env_set BUILD_NEEDED
+  ensure_sdk_dl_cache
   exit 0
 fi
 persistent_env_set BUILD_NEEDED
@@ -143,10 +165,9 @@ if download_openwrt_latest_file $OPENWRT_SDK_FILE; then
   repair_broken_buildbot_symlinks "${OPENWRT_SDK_DIR}"
 fi
 
-# Get the cached sources for SDK
-pushd $OPENWRT_SDK_DIR
-git clone https://github.com/kouhj/dl_cache.git dl
-popd
+# Seed the SDK source cache (dl/) from the local download cache; the git-based
+# dl_cache clone is only needed on a fresh SDK directory.
+ensure_sdk_dl_cache
 
 # Update current IB/SDK info
 echo -e "CUR_IB_DIR='$OPENWRT_IB_DIR'\nCUR_SDK_DIR='$OPENWRT_SDK_DIR'\nCUR_KOUHJ_SRC_REVISION='$KOUHJ_SRC_REVISION'" >$CURRENT_IB_SDK_INFO_FILE

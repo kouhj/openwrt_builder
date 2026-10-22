@@ -203,11 +203,11 @@ generate_openwrt_ib_config() {
 }
 
 openwrt_sdk_install_oaf() {
-	mkdir feeds/luci
-	ln -s $OPENWRT_CUR_DIR/feeds/luci/luci.mk $OPENWRT_SDK_DIR/feeds/luci/luci.mk
+	mkdir -p feeds/luci
+	ln -sfn $OPENWRT_CUR_DIR/feeds/luci/luci.mk $OPENWRT_SDK_DIR/feeds/luci/luci.mk
 
-	ln -s ../../feeds/openappfilter package/feeds/openappfilter
-	ln -s $OPENWRT_CUR_DIR/feeds/openappfilter $OPENWRT_SDK_DIR/feeds/openappfilter
+	ln -sfn ../../feeds/openappfilter package/feeds/openappfilter
+	ln -sfn $OPENWRT_CUR_DIR/feeds/openappfilter $OPENWRT_SDK_DIR/feeds/openappfilter
 
 	for pkg in luci-app-oaf luci-i18n-oaf-zh-cn kmod-oaf appfilter; do
 		config_option_select ${OPENWRT_SDK_DIR}/.config CONFIG_PACKAGE_${pkg} module
