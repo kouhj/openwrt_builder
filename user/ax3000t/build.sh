@@ -22,6 +22,7 @@
 #   RD03V2_IMAGE           builder docker image (default: kouhj/openwrt-buildenv:latest)
 #   RD03V2_CONTAINER       builder container name (default: rd03v2-builder)
 #   RD03V2_PREPARE_ONLY=1  stop after preparing the build tree (fast preflight)
+#   RD03V2_RESUME=1        continue a tree prepared by RD03V2_PREPARE_ONLY=1
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -29,8 +30,6 @@ HOST_WORK_DIR="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 
 CACHE_DIR="${HOST_WORK_DIR}/.cache/rd03v2"
 OUT_DIR="${HOST_WORK_DIR}/openwrt_firmware/rd03v2"
-PORT_DIR="${CACHE_DIR}/port"
-KEY_DIR="${CACHE_DIR}/keys/v2"
 BUILD_LOG="${CACHE_DIR}/build.log"
 
 PORT_REPO_URL="${RD03V2_REPO_URL:-https://github.com/ADCDS/openwrt-xiaomi-ax3000t-rd03v2.git}"
@@ -39,6 +38,7 @@ BUILDER_CONTAINER="${RD03V2_CONTAINER:-rd03v2-builder}"
 JOBS="${RD03V2_JOBS:-$(nproc)}"
 TAG="${RD03V2_TAG:-DEV-$(date +%Y%m%d-%H%M)}"
 PREPARE_ONLY="${RD03V2_PREPARE_ONLY:-0}"
+RESUME="${RD03V2_RESUME:-0}"
 HTTP_PROXY_LOCAL="${http_proxy:-http://proxy.cid.lab:3128}"
 HTTPS_PROXY_LOCAL="${https_proxy:-${HTTP_PROXY_LOCAL}}"
 
@@ -53,29 +53,33 @@ else
   exit 1
 fi
 
-docker_exec() {
-  "${DOCKER[@]}" exec "$@"
-}
+docker_exec() { "${DOCKER[@]}" exec "$@"; }
 
 log "RD03v2 community build (tag: ${TAG}, jobs: ${JOBS})"
 mkdir -p "${CACHE_DIR}" "${OUT_DIR}"
-# The builder container is stateless (workspace is a bind mount), so recreate it
-# on every run to keep the mounts and proxy environment in sync.
+
+# The builder container is stateless (the workspace is a bind mount), so
+# recreate it on every run to keep the mounts and proxy environment in sync.
 "${DOCKER[@]}" rm -f "${BUILDER_CONTAINER}" >/dev/null 2>&1 || true
 log "Creating builder container ${BUILDER_CONTAINER} (${BUILDER_IMAGE})"
 "${DOCKER[@]}" run -d --name "${BUILDER_CONTAINER}" --network host -u 0 \
   -e "http_proxy=${HTTP_PROXY_LOCAL}" -e "https_proxy=${HTTPS_PROXY_LOCAL}" \
   -v "${CACHE_DIR}:/workspace" -v "${OUT_DIR}:/out" -w /workspace \
   "${BUILDER_IMAGE}" sleep infinity >/dev/null
-"${DOCKER[@]}" start "${BUILDER_CONTAINER}" >/dev/null
 
-log "Preparing workspace and builder dependencies"
-docker_exec -u 0 -w /workspace "${BUILDER_CONTAINER}" bash -lc '
+if [ "${RESUME}" = "1" ]; then
+  log "Resuming the prepared build tree (RD03V2_RESUME=1)"
+  docker_exec -u 0 -w /workspace "${BUILDER_CONTAINER}" bash -c \
+    '[ -d /workspace/port/openwrt-v2 ] || { echo "no prepared tree to resume" >&2; exit 1; }'
+else
+  log "Preparing workspace"
+  docker_exec -i -u 0 -w /workspace -e "PORT_REPO_URL=${PORT_REPO_URL}" \
+    "${BUILDER_CONTAINER}" bash -s <<'EOS'
 set -e
 git config --global --add http.sslVerify false 2>/dev/null || true
 git config --global --add safe.directory /workspace/port 2>/dev/null || true
 if [ ! -d port/.git ]; then
-  git clone -q "'"${PORT_REPO_URL}"'" port
+  git clone -q "${PORT_REPO_URL}" port
 else
   git -C port fetch -q --depth 1 origin main
   git -C port checkout -q FETCH_HEAD
@@ -103,37 +107,81 @@ fi
 # build.sh refuses to reuse an existing tree; the download cache (dl-v2) and
 # ccache stay, so only the git checkout has to be recreated.
 rm -rf port/openwrt-v2
-' || { echo "Failed to prepare the build workspace" >&2; exit 1; }
+EOS
+
+  log "Seeding upstream mirrors"
+  docker_exec -i -u 0 -w /workspace "${BUILDER_CONTAINER}" bash -s <<'EOS'
+set -e
+. /workspace/port/upstream.lock
+# The port's build.sh fetches the complete history of its base tree (775k
+# objects, hundreds of MB) which is very slow through a proxy. A shallow fetch
+# of the pinned release commit is enough: build.sh skips the fetch when the
+# commit is already present in the mirror.
+seed_mirror() {
+  local mirror="$1" url="$2" commit="$3"
+  if [ -d "$mirror" ] && git -C "$mirror" cat-file -e "$commit^{commit}" 2>/dev/null; then
+    return 0
+  fi
+  rm -rf "$mirror"
+  git init -q --bare "$mirror"
+  echo "Seeding $(basename "$mirror") from $url (shallow)"
+  git -C "$mirror" fetch -q --depth 1 "$url" "+refs/tags/rd03v2/${RELEASE}:refs/tags/rd03v2/${RELEASE}"
+  git -C "$mirror" cat-file -e "$commit^{commit}" 2>/dev/null || {
+    echo "Cannot fetch $commit from $url" >&2
+    return 1
+  }
+}
+seed_mirror "${MIRROR}" "${URL}" "${COMMIT}"
+# scripts/feeds clones the nss feed with "git clone --depth 1", and Git refuses
+# to serve a shallow repository to another depth-limited clone. The nss repo is
+# small, so keep a full mirror for it.
+NSS_COMMIT=$(awk '$1 == "nss" {print $2}' /workspace/port/feeds.lock)
+NSS_MIRROR_PATH=/workspace/mirrors/nss-packages.git
+if ! git -C "$NSS_MIRROR_PATH" cat-file -e "$NSS_COMMIT^{commit}" 2>/dev/null || [ -f "$NSS_MIRROR_PATH/shallow" ]; then
+  rm -rf "$NSS_MIRROR_PATH"
+  git clone -q --bare "$NSS_URL" "$NSS_MIRROR_PATH"
+  git -C "$NSS_MIRROR_PATH" cat-file -e "$NSS_COMMIT^{commit}" 2>/dev/null ||
+    git -C "$NSS_MIRROR_PATH" fetch -q origin "+refs/tags/rd03v2/${RELEASE}:refs/tags/rd03v2/${RELEASE}"
+fi
+git -C "$NSS_MIRROR_PATH" update-ref refs/heads/ipq50xx-rebase "$NSS_COMMIT"
+git -C "$NSS_MIRROR_PATH" symbolic-ref HEAD refs/heads/ipq50xx-rebase
+EOS
+fi
+
+if [ "${RESUME}" = "1" ]; then
+  BUILD_DRIVER='./tools/finish-build-v2.sh /workspace/port/openwrt-v2'
+else
+  BUILD_DRIVER='./build.sh'
+fi
 
 log "Running community build (log: ${BUILD_LOG})"
 set +e
 docker_exec -u 0 -e "TAG=${TAG}" -e "JOBS=${JOBS}" -e "PREPARE_ONLY=${PREPARE_ONLY}" \
   -w /workspace/port "${BUILDER_CONTAINER}" \
-  bash -lc './build.sh 2>&1 | tee /workspace/build.log'
+  bash -c "set -o pipefail; ${BUILD_DRIVER} 2>&1 | tee /workspace/build.log"
 build_rc=$?
 set -e
 
 if [ "${build_rc}" -ne 0 ]; then
-  echo "Build failed (rc=${build_rc}); see ${BUILD_LOG}" >&2
+  echo "Build failed (rc=${build_rc}); see ${CACHE_DIR}/build.log" >&2
   exit "${build_rc}"
 fi
 
 if [ "${PREPARE_ONLY}" = "1" ]; then
-  log "PREPARE_ONLY=1: build tree is prepared, skipping artifact collection"
+  log "PREPARE_ONLY=1: build tree prepared (resume with RD03V2_RESUME=1, tag ${TAG})"
   exit 0
 fi
 
 log "Collecting release artifacts"
-docker_exec -u 0 -w /workspace "${BUILDER_CONTAINER}" bash -lc '
+docker_exec -i -u 0 -w /workspace "${BUILDER_CONTAINER}" bash -s <<EOS
 set -e
 rm -rf /out/*
-if [ -d "/workspace/port/rel-v2-'"${TAG}"'" ]; then
-  cp -a "/workspace/port/rel-v2-'"${TAG}"'"/. /out/
-else
-  echo "No rel-v2-'"${TAG}"' directory; keeping build output in the workspace" >&2
+if [ ! -d "/workspace/port/rel-v2-${TAG}" ]; then
+  echo "missing /workspace/port/rel-v2-${TAG}" >&2
   exit 1
 fi
-'
+cp -a "/workspace/port/rel-v2-${TAG}"/. /out/
+EOS
 "${DOCKER[@]}" exec -u 0 "${BUILDER_CONTAINER}" chown -R "$(id -u):$(id -g)" /out
 
 log "Artifacts in ${OUT_DIR}"
