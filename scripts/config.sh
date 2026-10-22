@@ -8,7 +8,9 @@
 #=================================================
 
 set -eo pipefail
-source ${BUILDER_WORK_DIR}/scripts/lib/builder.sh
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=./lib/builder.sh
+source "${SCRIPT_DIR}/lib/builder.sh"
 
 if [ -z "${OPENWRT_COMPILE_DIR}" ] || [ -z "${OPENWRT_CUR_DIR}" ] || [ -z "${OPENWRT_SOURCE_DIR}" ]; then
   echo "::error::'OPENWRT_COMPILE_DIR', 'OPENWRT_CUR_DIR' or 'OPENWRT_SOURCE_DIR' is empty" >&2
@@ -24,7 +26,9 @@ if [ ! -f "${OPENWRT_CUR_DIR_CONFIGURED_FILE}" ]; then
   touch "${OPENWRT_CUR_DIR_CONFIGURED_FILE}"
 fi
 
-if [ ! -f "${OPENWRT_SDK_DIR_CONFIGURED_FILE}" ]; then
+# Require the real generated .config as well: the marker can be stale after the
+# cached SDK/IB directory was cleaned or re-extracted.
+if [ ! -f "${OPENWRT_SDK_DIR_CONFIGURED_FILE}" ] || [ ! -f "${OPENWRT_SDK_DIR}/.config" ]; then
   generate_openwrt_sdk_config
   openwrt_sdk_install_ksoftethervpn
   openwrt_sdk_install_oaf
@@ -33,13 +37,13 @@ if [ ! -f "${OPENWRT_SDK_DIR_CONFIGURED_FILE}" ]; then
 fi
 
 
-if [ ! -f "${OPENWRT_IB_DIR_CONFIGURED_FILE}" ]; then
+if [ ! -f "${OPENWRT_IB_DIR_CONFIGURED_FILE}" ] || [ ! -f "${OPENWRT_IB_DIR}/.config" ]; then
   generate_openwrt_ib_config
   get_packages_for_ib
   get_profiles_for_ib
   get_disabled_services_for_ib
 
-  # Update IB/repositories.conf from SDK/bin/packages/ARCH/* folders and user/current/feeds*.conf files
+  # Update IB/repositories (apk) from SDK package output directories
   update_ib_repositories_conf
 
   OPENWRT_IB_ROOTFS_DIR="${OPENWRT_IB_DIR}/build_dir/target-${CONFIG_TARGET_ARCH_PACKAGES}_${CONFIG_TARGET_SUFFIX}/root-${CONFIG_TARGET_BOARD}"

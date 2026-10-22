@@ -8,7 +8,9 @@
 #========================================================================================
 
 set -eo pipefail
-source ${BUILDER_WORK_DIR}/scripts/lib/builder.sh
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=./lib/builder.sh
+source "${SCRIPT_DIR}/lib/builder.sh"
 
 if [ -z "${MY_DOWNLOAD_DIR}" ] || [ -z "${OPENWRT_IB_DIR}" ] || [ -z "${OPENWRT_SDK_DIR}" ]; then
   echo "::error::'MY_DOWNLOAD_DIR', 'OPENWRT_IB_DIR' or 'OPENWRT_SDK_DIR' is empty" >&2
@@ -28,7 +30,7 @@ fi
 [ "x${TEST}" != "x1" ] || exit 0
 
 if [ ! -f "${OPENWRT_IB_DIR_CUSTOMIZED_FILE}" ]; then
-  # Add SDK build key to IB's files/etc/opkg/ folder
+  # Add SDK build keys to IB rootfs key directories (apk and opkg)
   add_sdk_keys_to_ib
   # Modify IB default packages
   patch_ib_default_packages
@@ -46,7 +48,9 @@ fi
 # Copy key-build* files to OpenWRT_CUR_DIR and OPENWRT_SDK_DIR
 copy_build_keys  # Put this outside of the if-block below to ensure the keys exist every time
 
-if [ ! -f "${OPENWRT_SDK_DIR_CUSTOMIZED_FILE}" ]; then
+# feeds.conf is produced by the SDK customization; require it as well so a stale
+# marker cannot skip regeneration after a cache cleanup/re-extraction.
+if [ ! -f "${OPENWRT_SDK_DIR_CUSTOMIZED_FILE}" ] || [ ! -f "${OPENWRT_SDK_DIR}/feeds.conf" ]; then
   # Generate feeds.conf from IB's feeds.buildinfo and user/current/feeds.conf
   generate_sdk_feeds_conf
   # Apply user/current/sdk/patches/*.patch to SDK

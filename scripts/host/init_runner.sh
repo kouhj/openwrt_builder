@@ -1,6 +1,8 @@
 #!/bin/bash
 # shellcheck disable=SC2034
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
 install_commands() {
   echo "Installing necessary commands..."
   export DEBIAN_FRONTEND=noninteractive
@@ -12,14 +14,16 @@ install_commands() {
 
 setup_envs() {
   # shellcheck disable=SC1090
-  source "${HOST_WORK_DIR}/scripts/host/docker.sh"
+  source "${SCRIPT_DIR}/docker.sh"
   # shellcheck disable=SC1090
-  source "${HOST_WORK_DIR}/scripts/lib/utils.sh"
+  source "${SCRIPT_DIR}/../lib/utils.sh"
 
   # Do not change
   BUILDER_WORK_DIR="/home/builder"
   BUILDER_TMP_DIR="/tmp/builder"
   HOST_TMP_DIR="/tmp/builder"
+  HOST_DL_CACHE_DIR="${HOST_DL_CACHE_DIR:-${HOST_WORK_DIR}/dl_cache}"
+  HOST_KBUILDER_DIR="${HOST_KBUILDER_DIR:-${HOST_WORK_DIR}/kbuilder}"
   BUILDER_BIN_DIR="${BUILDER_WORK_DIR}/openwrt_bin"
   HOST_BIN_DIR="${HOST_WORK_DIR}/openwrt_bin"
   BUILDER_PROFILE_DIR="${BUILDER_WORK_DIR}/user/current"
@@ -27,7 +31,8 @@ setup_envs() {
     -v '${HOST_WORK_DIR}/scripts:${BUILDER_WORK_DIR}/scripts'
     -v '${HOST_WORK_DIR}/user:${BUILDER_WORK_DIR}/user'
     -v '${HOST_WORK_DIR}/kouhj_src:${BUILDER_WORK_DIR}/kouhj_src'
-    -v '${HOST_WORK_DIR}/dl_cache:${BUILDER_WORK_DIR}/dl_cache'
+    -v '${HOST_DL_CACHE_DIR}:${BUILDER_WORK_DIR}/dl_cache'
+    -v '${HOST_KBUILDER_DIR}:${BUILDER_WORK_DIR}/kbuilder'
     -v '${HOST_BIN_DIR}:${BUILDER_BIN_DIR}'
     -v '${HOST_TMP_DIR}:${BUILDER_TMP_DIR}'
     -v '${GITHUB_ENV}:${GITHUB_ENV}'
@@ -40,7 +45,7 @@ setup_envs() {
 
   DL_CACHE_DIR="${BUILDER_WORK_DIR}/dl_cache"
 
-  persistent_env_set HOST_TMP_DIR HOST_BIN_DIR
+  persistent_env_set HOST_TMP_DIR HOST_BIN_DIR HOST_DL_CACHE_DIR HOST_KBUILDER_DIR
   persistent_env_set BUILDER_WORK_DIR BUILDER_TMP_DIR BUILDER_BIN_DIR BUILDER_PROFILE_DIR BUILDER_MOUNT_OPTS BUILD_TARGET
   append_docker_exec_env BUILDER_WORK_DIR BUILDER_TMP_DIR BUILDER_BIN_DIR BUILDER_PROFILE_DIR BUILD_TARGET
 
@@ -87,6 +92,9 @@ prepare_target() {
   fi
 
   # Load default and target configs
+  # user/current is generated state: wipe it so target switches cannot leave
+  # stale per-target files (e.g. config-x64.diff) behind.
+  rm -rf "${HOST_WORK_DIR}/user/current"
   if [ -d "${HOST_WORK_DIR}/user/default" ]; then
     cp -r "${HOST_WORK_DIR}/user/default" "${HOST_WORK_DIR}/user/current"
   else
@@ -125,6 +133,8 @@ prepare_target() {
   # fi
 
   # Load settings
+  OPT_DEBUG="${OPT_DEBUG:-0}"
+
   NECESSARY_SETTING_VARS=( OPT_DEBUG BUILDER_NAME BUILDER_TAG REPO_URL REPO_BRANCH REPO_VERSION \
                            CONFIG_TARGET_BOARD CONFIG_TARGET_SUBTARGET CONFIG_TARGET_ARCH_PACKAGES \
                            PRE_BUILT_PACKAGES_SITE_URL  )
@@ -188,7 +198,7 @@ check_validity() {
 prepare_dirs() {
   mkdir -p "${HOST_BIN_DIR}"
   chmod 777 "${HOST_BIN_DIR}"
-  sudo mkdir "${HOST_TMP_DIR}"
+  sudo mkdir -p "${HOST_TMP_DIR}"
   sudo chmod 777 "${HOST_TMP_DIR}"
 }
 
@@ -208,6 +218,14 @@ main() {
   load_options
   update_builder_info
   check_validity
+
+  # Allow local users to cap SDK/IB compile parallelism, e.g.
+  #   COMPILE_THREADS=16 bash scripts/local/local_compile.sh -t ax6s
+  # Higher -j values can trigger races in some OpenWrt build rules.
+  if [ -n "${COMPILE_THREADS:-}" ]; then
+    persistent_env_set COMPILE_THREADS
+    append_docker_exec_env COMPILE_THREADS
+  fi
 }
 
 if [ "x$1" = "xmain" ]; then

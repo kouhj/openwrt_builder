@@ -11,12 +11,10 @@
 # Conditional sourcing avoid sourcing twice
 initialize() {
 	if ! LC_ALL=C type -t persistent_env_set >/dev/null; then
-		if [ -f /.dockerenv ]; then
-			local BASE_DIR="/home/builder"
-		else
-			local BASE_DIR="${HOST_WORK_DIR}"
-		fi
-		source "${BASE_DIR}/scripts/lib/gaction.sh"
+		local SCRIPT_DIR
+		SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+		# shellcheck source=./gaction.sh
+		source "${SCRIPT_DIR}/gaction.sh"
 	fi
 	persistent_env_load
 }
@@ -32,7 +30,7 @@ delete_word_from_string() {
 	for word in "${word_list[@]}"; do
 		[[ "$word" == "$word_to_delete" ]] || new_word_list+=("$word")
 	done
-	
+
 	# Convert the array back to a string
 	echo "${new_word_list[@]}"
 }
@@ -43,9 +41,21 @@ add_word_to_string() {
 }
 
 # Add package feed to repo with name $1 and URL $2
+# Note: $1 is not used in IB since Openwrt 25 changed to apk
 add_feed_to_repositories_conf() {
-	if ! grep -q $1 repositories.conf; then
-		echo "src/gz $1 $2" >>repositories.conf
+	local repo_conf="${OPENWRT_IB_DIR}/repositories"
+	local repo_url="$2"
+
+	# apk-tools 3 (OpenWrt 25.12+) rejects the legacy "file:/path" form and
+	# requires "file:///path" instead; normalize it here for all callers.
+	case "${repo_url}" in
+		file://*) ;;
+		file:/*) repo_url="file:///${repo_url#file:/}" ;;
+	esac
+
+	[ -f "${repo_conf}" ] || touch "${repo_conf}"
+	if ! grep -q -F "${repo_url}/packages.adb" "${repo_conf}"; then
+		echo "${repo_url}/packages.adb" >>"${repo_conf}"
 	fi
 }
 
@@ -118,12 +128,18 @@ generate_openwrt_sdk_config() {
 
 	cd "${OPENWRT_SDK_DIR}"
 	cp -a ${OPENWRT_IB_DIR}/.config.orig ${CONFIG_FILE}
+	mkdir -p "${MY_DOWNLOAD_DIR}/sdk"
 	config_option_set ${CONFIG_FILE} CONFIG_DOWNLOAD_FOLDER "\"${MY_DOWNLOAD_DIR}/sdk\""
 
 	# Update config file with new values from user/current/sdk/config*.diff
 	for file in $(compgen -G "${BUILDER_PROFILE_DIR}/sdk/config*.diff"); do
 		update_config_from_file ${CONFIG_FILE} ${file}
 	done
+
+	# The SDK tarball ships the feed sources but not the installed package
+	# symlinks (package/feeds). Without them the generated .config only sees
+	# the base package tree, so install the feeds before running defconfig.
+	[ -d package/feeds ] || ./scripts/feeds install -a
 
 	# This will fix the necesary options due to the manual configuration changes above
 	make defconfig
@@ -132,7 +148,7 @@ generate_openwrt_sdk_config() {
 
 get_openwrt_sdk_config_options() {
 	local CONFIG_FILE="${OPENWRT_SDK_DIR}/.config"
-		
+
 	cd "${OPENWRT_SDK_DIR}"
 	get_config_option ${CONFIG_FILE} CONFIG_ARCH
 	get_config_option ${CONFIG_FILE} CONFIG_TARGET_BOARD
@@ -147,6 +163,7 @@ generate_openwrt_ib_config() {
 
 	cd "${OPENWRT_IB_DIR}"
 	cp -a ${OPENWRT_IB_DIR}/.config.orig ${CONFIG_FILE}
+	mkdir -p "${MY_DOWNLOAD_DIR}/ib"
 
 	config_option_set ${CONFIG_FILE} CONFIG_DOWNLOAD_FOLDER "\"${MY_DOWNLOAD_DIR}/ib\""
 
@@ -230,8 +247,8 @@ config_openwrt_ib() {
 do_generate_feeds_conf() {
 	# Set SDK feeds.conf
 	#cp ${MY_DOWNLOAD_DIR}/feeds.buildinfo $2/feeds.conf
-	cp $2/feeds.conf.default $2/feeds.conf	
-	
+	cp $2/feeds.conf.default $2/feeds.conf
+
 	for file in $(compgen -G "${BUILDER_PROFILE_DIR}/$1/feeds*.conf"); do
 		cat $file >>$2/feeds.conf
 	done
@@ -245,7 +262,7 @@ generate_sdk_feeds_conf() {
 	do_generate_feeds_conf sdk ${OPENWRT_SDK_DIR}
 }
 
-# Update IB/repositories.conf from SDK/bin/packages/ARCH/* folders and user/current/feeds*.conf files
+# Update IB/repositories (apk) from SDK/bin/packages/ARCH/* folders
 update_ib_repositories_conf() {
 	add_feed_to_repositories_conf local-kouhj file:${OPENWRT_SDK_DIR}/bin/packages/${CONFIG_TARGET_ARCH_PACKAGES}/kouhj
 	add_feed_to_repositories_conf local-target file:${OPENWRT_SDK_DIR}/bin/targets/${CONFIG_TARGET_BOARD}/${CONFIG_TARGET_SUBTARGET}/packages/  # For kernel modules
@@ -255,29 +272,26 @@ update_ib_repositories_conf() {
 	add_feed_to_repositories_conf local-packages file:${OPENWRT_SDK_DIR}/bin/packages/${CONFIG_TARGET_ARCH_PACKAGES}/packages
 	add_feed_to_repositories_conf local-routing file:${OPENWRT_SDK_DIR}/bin/packages/${CONFIG_TARGET_ARCH_PACKAGES}/routing
 	add_feed_to_repositories_conf local-telephony file:${OPENWRT_SDK_DIR}/bin/packages/${CONFIG_TARGET_ARCH_PACKAGES}/telephony
-
-	for file in $(compgen -G "${BUILDER_PROFILE_DIR}/ib/feeds*.conf"); do
-		while read line; do
-			if ! grep -q "$line" ${OPENWRT_IB_DIR}/repositories.conf; then
-				echo "$line" >>${OPENWRT_IB_DIR}/repositories.conf
-			fi
-		done <$file
-	done
 }
 
 # Add key-build.pub file for package signature checking
 add_key_file() {
 	local KEY_FILE=$1
+	if [ ! -f "$KEY_FILE" ]; then
+		echo "::warning::key file not found: $KEY_FILE, skipped"
+		return 0
+	fi
 	cp -uv $KEY_FILE ${OPENWRT_IB_DIR}/keys/$(${OPENWRT_IB_DIR}/staging_dir/host/bin/usign -F -p $KEY_FILE)
 }
 
-# Add SDK build key to IB's files/etc/opkg/ folder
+# Add SDK build keys to IB rootfs key directories (apk and opkg)
 add_sdk_keys_to_ib() {
 	cd ${OPENWRT_IB_DIR}
 	add_key_file ${KOUHJ_SRC_DIR}/key-build.pub
-	mkdir -p files/etc/opkg/
-	# Add the official snapshot key
-	cp -a keys files/etc/opkg/
+	mkdir -p files/etc/apk/keys files/etc/opkg/keys
+	# Keep both locations populated: apk is primary on OpenWrt 25.x, opkg path is harmless.
+	cp -a keys/. files/etc/apk/keys/
+	cp -a keys/. files/etc/opkg/keys/
 }
 
 # Combine the list of packages from $* files.
@@ -299,10 +313,17 @@ get_list_from_file() {
 
 # copy build keys from the private repo
 copy_build_keys() {
+	local has_key=0
 	for file in ${KOUHJ_SRC_DIR}/key-build*; do
-		cp -u $file ${OPENWRT_SDK_DIR}/
-		cp -u $file ${OPENWRT_CUR_DIR}/
+		if [ -f "$file" ]; then
+			has_key=1
+			cp -u "$file" "${OPENWRT_SDK_DIR}/"
+			cp -u "$file" "${OPENWRT_CUR_DIR}/"
+		fi
 	done
+	if [ "$has_key" -eq 0 ]; then
+		echo "::warning::No key-build* found under ${KOUHJ_SRC_DIR}, skipped copying custom keys"
+	fi
 }
 
 # If use the legacy firewall instead of firewall4
@@ -311,7 +332,7 @@ USE_FIREWALL3=0
 # Modify some default packages used by IB
 patch_ib_default_packages() {
 	sed -i 's/dnsmasq /dnsmasq-full /' ${OPENWRT_IB_DIR}/include/target.mk #Modify DEFAULT_PACKAGES
-	
+
 	if [ "$USE_FIREWALL3" -eq 1 ]; then
 		if grep -q firewall4 include/target.mk; then                           # Switch from firewall4 to firewall3
 			sed -i 's/firewall4 /firewall /; s/nftables/ip6tables/; s/kmod-nft-offload/kmod-ipt-offload/; /ip6tables/ a\\tiptables-legacy \\' include/target.mk
@@ -322,11 +343,46 @@ patch_ib_default_packages() {
 # Get the list of packages to be installed in the IB, which come from the following places:
 # 1. The list of packages from official openwrt-*.manifest file of the pre-built firmware
 # 2. The list of packages from the user/current/ib/packages*.txt files
+normalize_ib_package_name() {
+	local pkg="$1"
+	local pkg_list_file="$2"
+	local has_pkg_list="$3"
+
+	# OpenWrt 25.x renamed LuCI package manager app.
+	if [ "${pkg}" = "luci-app-opkg" ]; then
+		echo "luci-app-package-manager"
+		return
+	fi
+
+	# ABI-suffixed libs (e.g. libubox20260213) frequently change between releases.
+	# Prefer resolving against current package_list; if unavailable, fallback to base lib name.
+	if [[ ${pkg} =~ ^lib[[:alnum:]_.+-]*[0-9]{8}$ ]]; then
+		local pkg_prefix="${pkg:0:${#pkg}-8}"
+		if [ "${has_pkg_list}" -eq 1 ]; then
+			egrep "^${pkg_prefix}[0-9]{8}$" "${pkg_list_file}" || echo "${pkg_prefix}"
+		else
+			echo "${pkg_prefix}"
+		fi
+		return
+	fi
+
+	if [[ ${pkg} =~ ^libwolfssl[0-9] ]]; then # libwolfssl5.5.1.ee39414e
+		echo libwolfssl
+		return
+	fi
+
+	echo "${pkg}"
+}
+
 get_packages_for_ib() {
 	# Get the official package list of IB
-	PKG_LIST='/tmp/opkg.list'
-	touch packages/Packages.gz # make package_list fails if this file does not exist
-	make package_list | awk '{if ($2 == "-") print $1}' > $PKG_LIST
+	PKG_LIST='/tmp/ib_package.list'
+	has_pkg_list=1
+	if ! make package_list | awk '{if ($2 == "-") print $1}' > "$PKG_LIST"; then
+		has_pkg_list=0
+		echo "::warning::Failed to generate package_list from ImageBuilder, fallback to manifest/profile package list only"
+		touch "$PKG_LIST"
+	fi
 
 	OPENWRT_IB_PACKAGES=$(
 		(
@@ -337,19 +393,12 @@ get_packages_for_ib() {
 			# NOTE: stream to sed below is in the one-word-per-line format, not the space-separated format
 		) | sed 's/dnsmasq//' | # Will be included in include/target.mk as DEFAULT_PACKAGES
 
-		while read pkg; do # For each package, if its suffix is YYYYMMdd, update to the newer date in $PKG_LIST
-			if [[ $pkg =~ [0-9]{8}$ ]]; then
-				pkg_prefix=${pkg:0:${#pkg}-8}
-				egrep "${pkg_prefix}[0-9]{8}$" $PKG_LIST || echo $pkg
-			elif [[ $pkg =~ ^libwolfssl[0-9] ]]; then # libwolfssl5.5.1.ee39414e
-				echo libwolfssl
-			else
-				echo $pkg
-			fi
+		while read pkg; do
+			normalize_ib_package_name "$pkg" "$PKG_LIST" "$has_pkg_list"
 		done
 	)
 
-	rm -f $PKG_LIST
+	rm -f "$PKG_LIST"
 
 	if [ "$USE_FIREWALL3" -eq 1 ]; then
 		OPENWRT_IB_PACKAGES=$(echo $OPENWRT_IB_PACKAGES | sed 's/firewall4 /firewall /; s/nftables /ip6tables iptables-legacy /; s/kmod-nft-offload/kmod-ipt-offload/; s/nftables-json//')
@@ -394,6 +443,24 @@ get_disabled_services_for_ib() {
 }
 
 # Apply the patches from user/current/{ib or sdk}/patches/*.patch
+apply_one_patch_for_dir() {
+	local patch_file="$1"
+	local patch_dest_dir="$2"
+
+	if patch -d "${patch_dest_dir}" -p0 --forward --dry-run < "${patch_file}" >/dev/null 2>&1; then
+		patch -d "${patch_dest_dir}" -p0 --forward < "${patch_file}"
+		return 0
+	fi
+
+	if patch -d "${patch_dest_dir}" -p0 -R --dry-run < "${patch_file}" >/dev/null 2>&1; then
+		echo "Patch already applied, skipping: ${patch_file}"
+		return 0
+	fi
+
+	echo "::error::Patch failed and does not look already applied: ${patch_file}" >&2
+	return 1
+}
+
 do_apply_patches_for_ib_or_sdk() {
 	local PATCH_FILE_DIR=$1
 	local PATCH_DEST_DIR=$2
@@ -404,7 +471,10 @@ do_apply_patches_for_ib_or_sdk() {
 				set +eo pipefail
 			fi
 
-			find "${PATCH_FILE_DIR}/patches" -type f -name '*.patch' -print0 | sort -z | xargs -I % -t -0 -n 1 sh -c "cat '%'  | patch -d '${PATCH_DEST_DIR}' -p0 --forward"
+			while IFS= read -r -d '' patch_file; do
+				echo "Applying patch: ${patch_file}"
+				apply_one_patch_for_dir "${patch_file}" "${PATCH_DEST_DIR}"
+			done < <(find "${PATCH_FILE_DIR}/patches" -type f -name '*.patch' -print0 | sort -z)
 			## To set final status of the subprocess to 0, because outside the parentheses the '-eo pipefail' is still on
 			#true
 		)
@@ -445,6 +515,7 @@ download_openwrt_file() {
 	[ "${2:0:1}" == '/' ] && OUTFILE=$2 || OUTFILE="${MY_DOWNLOAD_DIR}/$2"
 	[ -z "$2" ] && OUTFILE="${MY_DOWNLOAD_DIR}/$1"
 	TMPFILE="/tmp/$(basename $OUTFILE)"
+	echo "http_proxy=$http_proxy https_proxy=$https_proxy"
 	if wget --no-check-certificate -q ${OPENWRT_DOWNLOAD_SITE_URL}/$1 -O ${TMPFILE}; then
 		if cmp -s ${TMPFILE} ${OUTFILE}; then
 			return 1 # the new download is the same as local
@@ -487,12 +558,12 @@ download_openwrt_latest_file() {
 # Download a pre-built package
 # $1: repo name, which could be: base, luci, packages, routing, telephony
 # $2: package basename
-download_ipk() {
+download_apk() {
 	local REPO="$1" PKG_BN="$2"
 	local URL_BASE="${OPENWRT_PACKAGES_URL}/$REPO"
 	local PACKAGES="$URL_BASE/Packages"
 
-	local PACKAGE_NAME=$(curl $PACKAGES 2>/dev/null | awk '/Filename: '${PKG_BN}'[a-f0-9_\-\.]+(x86_64|all).ipk$/ {print $2}')
+	local PACKAGE_NAME=$(curl $PACKAGES 2>/dev/null | awk '/Filename: '${PKG_BN}'[a-f0-9_\-\.]+(x86_64|all).apk$/ {print $2}')
 	local PACKAGE_URL="$URL_BASE/$PACKAGE_NAME"
 
 	rm -f $MY_DOWNLOAD_DIR/pkgs/$PACKAGE_NAME
@@ -508,7 +579,7 @@ fix_ucode_mods_for_openwrt_sdk() {
 	mkdir -p $(echo build_dir/target-${CONFIG_TARGET_ARCH_PACKAGES}_${CONFIG_TARGET_SUFFIX}/ucode-*)/ipkg-install
 	ls -l build_dir/target-${CONFIG_TARGET_ARCH_PACKAGES}_${CONFIG_TARGET_SUFFIX}/
 	for pkg in ucode-mod-nl80211 ucode-mod-rtnl; do
-		local PKG_FILE_NAME=$(download_ipk base $pkg)
+		local PKG_FILE_NAME=$(download_apk base $pkg)
 		tar zxf $DL_PATH/pkgs/$PKG_FILE_NAME ./data.tar.gz
 		tar -C build_dir/target-${CONFIG_TARGET_ARCH_PACKAGES}_${CONFIG_TARGET_SUFFIX}/ucode-*/ipkg-install  -zvxf data.tar.gz
 		rm -f data.tar.gz
@@ -519,7 +590,9 @@ fix_ucode_mods_for_openwrt_sdk() {
 compile() {
 	(
 		if [ "x${MODE}" = "xm" ]; then
-			local nthread=$(($(nproc) + 4))
+			# Allow limiting parallelism (e.g. COMPILE_THREADS=8) on hosts where
+			# a very high -j value triggers build-system races.
+			local nthread=${COMPILE_THREADS:-$(($(nproc) + 4))}
 			echo "${nthread} thread compile: $*"
 			make -j${nthread} "$@" || ( fix_ucode_mods_for_openwrt_sdk && make -j${nthread} "$@" )
 		elif [ "x${MODE}" = "xs" ]; then
@@ -548,7 +621,7 @@ commit_dl_cache() {
 	git config --global --add safe.directory $DL_CACHE_DIR
 	git config --global user.name "builder"
 	git config --global user.email "builder@users.noreply"
-	git remote set-url origin https://x-access-token:$GH_PAT@github.com/kouhj/dl_cache
+	git remote set-url origin http://x-access-token:$GH_PAT@${git_proxy_cache}github.com/kouhj/dl_cache.git
 	if git status --porcelain | grep -q .; then
 		git add -A
 		DATE_FULL=$(date "+%Y%m%d-%H%M")
