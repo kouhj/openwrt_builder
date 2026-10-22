@@ -327,6 +327,15 @@ esac
 
 START_STEP_INDEX="$(step_index "${START_STEP}")"
 
+# Targets built by an external/community build script (hardware that mainline
+# OpenWrt does not support, so the official SDK/ImageBuilder pipeline cannot
+# produce an image) provide user/<target>/build.sh and bypass the steps below.
+EXTERNAL_BUILD_SCRIPT="${HOST_WORK_DIR}/user/${BUILD_TARGET}/build.sh"
+if [ -f "${EXTERNAL_BUILD_SCRIPT}" ]; then
+  log_step "External build target: ${BUILD_TARGET} (community build)"
+  exec bash "${EXTERNAL_BUILD_SCRIPT}"
+fi
+
 LOCAL_ENV_DIR="${HOST_WORK_DIR}/.local_env"
 LOCAL_CACHE_DIR="${HOST_WORK_DIR}/.cache"
 LOCAL_KOUHJ_SRC_DIR="${HOST_WORK_DIR}/kouhj_src"
