@@ -39,18 +39,26 @@ fi
 
 if [ ! -f "${OPENWRT_IB_DIR_CONFIGURED_FILE}" ] || [ ! -f "${OPENWRT_IB_DIR}/.config" ]; then
   generate_openwrt_ib_config
-  get_packages_for_ib
-  get_profiles_for_ib
-  get_disabled_services_for_ib
-
-  # Update IB/repositories (apk) from SDK package output directories
-  update_ib_repositories_conf
-
-  OPENWRT_IB_ROOTFS_DIR="${OPENWRT_IB_DIR}/build_dir/target-${CONFIG_TARGET_ARCH_PACKAGES}_${CONFIG_TARGET_SUFFIX}/root-${CONFIG_TARGET_BOARD}"
-  persistent_env_set OPENWRT_IB_ROOTFS_DIR
-
   touch "${OPENWRT_IB_DIR_CONFIGURED_FILE}"
 fi
+
+# The IB build inputs below are derived from the IB package list/profile files
+# and are required by every compile run. Resolve them on each run: with a cached
+# IB directory the config block above is skipped, and relying on variables left
+# in .local_env from a previous run produced empty OPENWRT_IB_PROFILE (image
+# built for the default profile instead of the requested one).
+(
+  cd "${OPENWRT_IB_DIR}"
+  get_packages_for_ib
+)
+get_profiles_for_ib
+get_disabled_services_for_ib
+
+# Update IB/repositories (apk) from SDK package output directories
+update_ib_repositories_conf
+
+OPENWRT_IB_ROOTFS_DIR="${OPENWRT_IB_DIR}/build_dir/target-${CONFIG_TARGET_ARCH_PACKAGES}_${CONFIG_TARGET_SUFFIX}/root-${CONFIG_TARGET_BOARD}"
+persistent_env_set OPENWRT_IB_ROOTFS_DIR
 
 # NOTE: do not name this CONFIG_STATUS: Autoconf's configure honours the
 # CONFIG_STATUS environment variable as the output path of the config.status
