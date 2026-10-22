@@ -32,9 +32,14 @@ if [ ! -f "${OPENWRT_SDK_DIR_CONFIGURED_FILE}" ] || [ ! -f "${OPENWRT_SDK_DIR}/.
   generate_openwrt_sdk_config
   openwrt_sdk_install_ksoftethervpn
   openwrt_sdk_install_oaf
-  get_openwrt_sdk_config_options
   touch "${OPENWRT_SDK_DIR_CONFIGURED_FILE}"
 fi
+
+# Options derived from the SDK config (CONFIG_TARGET_SUFFIX, CONFIG_ARCH, ...)
+# are used by later steps such as the IB rootfs path. Always refresh them: with
+# a cached SDK the config block above is skipped and the variables would be
+# missing in a fresh run.
+[ -f "${OPENWRT_SDK_DIR}/.config" ] && get_openwrt_sdk_config_options
 
 
 if [ ! -f "${OPENWRT_IB_DIR_CONFIGURED_FILE}" ] || [ ! -f "${OPENWRT_IB_DIR}/.config" ]; then
