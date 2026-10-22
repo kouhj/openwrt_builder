@@ -40,6 +40,33 @@ add_word_to_string() {
 	echo "$1 $2"
 }
 
+# Some official SDK/IB tarballs are built in the OpenWrt buildbot container and
+# contain absolute symlinks into /builder/... (e.g. a ccache wrapper for host
+# gcc/g++). Those paths do not exist outside the buildbot, which breaks every
+# host-tool build after extracting the tarball. Repoint them at system tools.
+# Usage: repair_broken_buildbot_symlinks <extracted-sdk-or-ib-dir>
+repair_broken_buildbot_symlinks() {
+	local root="$1"
+	local link base target
+
+	[ -n "${root}" ] && [ -d "${root}" ] || return 0
+
+	while IFS= read -r link; do
+		base="$(basename "${link}")"
+		case "${base}" in
+			gcc|cc) target="$(command -v cc || true)" ;;
+			g++|c++) target="$(command -v c++ || true)" ;;
+			cpp) target="$(command -v cpp || true)" ;;
+			xxd) target="$(command -v xxd || true)" ;;
+			ldconfig) target="$(command -v ldconfig || true)" ;;
+			*) target="$(command -v "${base}" 2>/dev/null || true)" ;;
+		esac
+		[ -n "${target}" ] && [ -x "${target}" ] || continue
+		ln -sfn "${target}" "${link}"
+		echo "Repaired buildbot absolute symlink: ${link} -> ${target}"
+	done < <(find "${root}" -type l -lname '/builder/*' 2>/dev/null)
+}
+
 # Add package feed to repo with name $1 and URL $2
 # Note: $1 is not used in IB since Openwrt 25 changed to apk
 add_feed_to_repositories_conf() {
