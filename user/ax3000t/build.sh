@@ -67,6 +67,14 @@ log "Creating builder container ${BUILDER_CONTAINER} (${BUILDER_IMAGE})"
   -v "${CACHE_DIR}:/workspace" -v "${OUT_DIR}:/out" -w /workspace \
   "${BUILDER_IMAGE}" sleep infinity >/dev/null
 
+# The lab proxy re-signs TLS connections, so curl/wget need to skip certificate
+# verification (the same ~/.curlrc and ~/.wgetrc that the local SDK flow uses).
+log "Configuring proxy helpers in the builder container"
+docker_exec -u 0 "${BUILDER_CONTAINER}" bash -c \
+  "printf 'insecure\nproxy = %s\n' '${HTTP_PROXY_LOCAL}' > /root/.curlrc; \
+   printf 'check_certificate = off\nuse_proxy = on\nhttp_proxy = %s\nhttps_proxy = %s\n' \
+     '${HTTP_PROXY_LOCAL}' '${HTTPS_PROXY_LOCAL}' > /root/.wgetrc"
+
 if [ "${RESUME}" = "1" ]; then
   log "Resuming the prepared build tree (RD03V2_RESUME=1)"
   docker_exec -u 0 -w /workspace "${BUILDER_CONTAINER}" bash -c \
