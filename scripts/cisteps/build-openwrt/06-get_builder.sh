@@ -2,8 +2,10 @@
 
 set -xeo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
 # shellcheck disable=SC1090
-source "${HOST_WORK_DIR}/scripts/host/docker.sh"
+source "${SCRIPT_DIR}/../../host/docker.sh"
 
 # 'eval' is to correctly parse quotes
 eval "declare -a MOUNT_OPTS=( $(printf '%b' "${BUILDER_MOUNT_OPTS//%/\\x}") )"

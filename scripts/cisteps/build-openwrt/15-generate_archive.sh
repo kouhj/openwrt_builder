@@ -14,8 +14,10 @@ set -eo pipefail
 
 shopt -s extglob
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
 # To load the ENV variables that were set inside the docker
-source "${HOST_WORK_DIR}/scripts/lib/builder.sh"
+source "${SCRIPT_DIR}/../../lib/builder.sh"
 
 if [ -d "${HOST_WORK_DIR}/openwrt_firmware" ]; then
   cd ${HOST_WORK_DIR}/openwrt_firmware

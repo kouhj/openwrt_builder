@@ -2,8 +2,10 @@
 
 set -eo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
 # shellcheck disable=SC1090
-source "${HOST_WORK_DIR}/scripts/lib/builder.sh"
+source "${SCRIPT_DIR}/../../lib/builder.sh"
 # Fix docker-in-docker permission issue for nektos/act
 [ -n "${ACT}" ] && sudo chmod 666 /var/run/docker.sock
 

@@ -2,7 +2,9 @@
 
 set -eo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
 # shellcheck disable=SC1090
-source "${HOST_WORK_DIR}/scripts/host/docker.sh"
+source "${SCRIPT_DIR}/../../host/docker.sh"
 
 STRICT_PULL=1 pull_image "${BUILDER_IMAGE_ID_INC}"

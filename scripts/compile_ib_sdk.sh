@@ -8,7 +8,9 @@
 #========================================================================================
 
 set -eo pipefail
-source ${BUILDER_WORK_DIR}/scripts/lib/builder.sh
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=./lib/builder.sh
+source "${SCRIPT_DIR}/lib/builder.sh"
 if [ -z "${OPENWRT_IB_DIR}" ] || [ -z "${OPENWRT_SDK_DIR}" ] || [ -z "${OPENWRT_SOURCE_DIR}" ]; then
   echo "::error::'OPENWRT_IB_DIR', 'OPENWRT_SDK_DIR' or 'OPENWRT_SOURCE_DIR' is empty" >&2
   exit 1
@@ -49,8 +51,33 @@ if [ -f "${OPENWRT_IB_DIR}/sdk/pre_compile.sh" ]; then
   /bin/bash "${OPENWRT_IB_DIR}/sdk/pre_compile.sh"
 fi
 
-make image PROFILE="$OPENWRT_IB_PROFILE" ADD_LOCAL_KEY=1 FILES=files PACKAGES="$OPENWRT_IB_PACKAGES" \
-  DISABLED_SERVICES="$OPENWRT_IB_DISABLED_SERVICES" PREPARE_ROOTFS_HOOK=prepare_rootfs_hook
+run_ib_make_image() {
+  make image PROFILE="$OPENWRT_IB_PROFILE" ADD_LOCAL_KEY=1 FILES=files PACKAGES="$OPENWRT_IB_PACKAGES" \
+    DISABLED_SERVICES="$OPENWRT_IB_DISABLED_SERVICES" PREPARE_ROOTFS_HOOK=prepare_rootfs_hook
+}
+
+IB_MAKE_LOG="$(mktemp)"
+set +e
+run_ib_make_image 2>&1 | tee "$IB_MAKE_LOG"
+ib_rc=${PIPESTATUS[0]}
+set -e
+
+if [ "$ib_rc" -ne 0 ] && grep -q 'no such package' "$IB_MAKE_LOG"; then
+  missing_pkgs=$(sed -n -E 's/^\s*([^ ]+) \(no such package\):$/\1/p' "$IB_MAKE_LOG" | tr '\n' ' ')
+  if [ -n "$missing_pkgs" ]; then
+    echo "::warning::Removing unavailable packages and retrying image build: $missing_pkgs"
+    for pkg in $missing_pkgs; do
+      OPENWRT_IB_PACKAGES="$(delete_word_from_string "$OPENWRT_IB_PACKAGES" "$pkg")"
+    done
+    set +e
+    run_ib_make_image 2>&1 | tee "$IB_MAKE_LOG"
+    ib_rc=${PIPESTATUS[0]}
+    set -e
+  fi
+fi
+
+rm -f "$IB_MAKE_LOG"
+[ "$ib_rc" -eq 0 ] || exit "$ib_rc"
   
 find bin/targets/${CONFIG_TARGET_BOARD}/${CONFIG_TARGET_SUBTARGET}
 

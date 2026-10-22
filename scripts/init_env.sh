@@ -2,8 +2,10 @@
 
 set -eo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
 # shellcheck disable=SC1090
-source "${BUILDER_WORK_DIR}/scripts/lib/gaction.sh"
+source "${SCRIPT_DIR}/lib/gaction.sh"
 
 OPENWRT_CUR_DIR="${OPENWRT_COMPILE_DIR}"
 # if we are not fresh building
@@ -40,7 +42,9 @@ packages_url="https://github.com/tete1030/openwrt-buildenv/raw/master/packages.t
 (
   set +eo pipefail
   
-  rm -f "${packages_file}" || true
+  SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  # shellcheck source=./lib/gaction.sh
+  source "${SCRIPT_DIR}/lib/gaction.sh"
   echo "Downloading package list from ${packages_url}"
   curl -sLo "${packages_file}" "${packages_url}"
   ret_val=$?

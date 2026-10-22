@@ -2,8 +2,10 @@
 
 set -eo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
 # shellcheck disable=SC1090
-source "${HOST_WORK_DIR}/scripts/host/docker.sh"
+source "${SCRIPT_DIR}/../../host/docker.sh"
 
 docker_exec "${BUILDER_CONTAINER_ID}" "${BUILDER_WORK_DIR}/scripts/pre_commit.sh"
 docker commit -a "kouhj/openwrt_builder" -m "Building at $(date)" "${BUILDER_CONTAINER_ID}" "${BUILDER_IMAGE_ID_INC}"

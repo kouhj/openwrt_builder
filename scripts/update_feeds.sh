@@ -8,7 +8,9 @@
 #=================================================
 
 set -eo pipefail
-source ${BUILDER_WORK_DIR}/scripts/lib/builder.sh
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=./lib/builder.sh
+source "${SCRIPT_DIR}/lib/builder.sh"
 
 if [ -z "${OPENWRT_COMPILE_DIR}" ] || [ -z "${OPENWRT_CUR_DIR}" ] || [ -z "${OPENWRT_SOURCE_DIR}" ]; then
   echo "::error::'OPENWRT_COMPILE_DIR', 'OPENWRT_CUR_DIR' or 'OPENWRT_SOURCE_DIR' is empty" >&2

@@ -8,6 +8,15 @@ _dump_file() {
   cat $1
 }
 
+_quote_env_value() {
+  local v="$1"
+  v="${v//\\/\\\\}"
+  v="${v//\"/\\\"}"
+  v="${v//\$/\\$}"
+  v="${v//\`/\\\`}"
+  printf '"%s"' "$v"
+}
+
 WORKFLOW_LOCAL_DIR=$(dirname "${GITHUB_ENV}")
 [ "${ACT}" = true ] && {
     echo "Running in local nektos/act mode"
@@ -36,29 +45,20 @@ __save_var_to_file() {
     local var_value="${2}"
     local var_file="${3}"
     [ -f "$var_file" ] || touch "$var_file"
-    if grep -E -q "^${var_name}=\"${var_value}\"" "$var_file"; then # NOP when the var does not change
-      echo "NOP: ${var_name}=\"${var_value}\" in $var_file"
-      :
-    elif grep -E -q "^${var_name}=" "$var_file"; then # update the var if it exists
-      echo "updating ${var_name}=\"${var_value}\" in $var_file"
-		  #sed -i -r "s~^.*($var_name)=.*\$~\1=\"$var_value\"~" "$var_file"
-      #Do not use sed -i, it does not work for a file mounted from the host to the container
-      # If there is a space in the value, use double quotes to wrap it
-      local TMP_ENV_FILE=$(mktemp)
-      if [[ "$var_value" =~ \  ]]; then
-        sed -r "s~^.*($var_name)=.*\$~\1=\"$var_value\"~" "$var_file" > $TMP_ENV_FILE && cat $TMP_ENV_FILE > "$var_file" && rm $TMP_ENV_FILE
+    local TMP_ENV_FILE
+    TMP_ENV_FILE=$(mktemp)
+
+    if [ "$OPT_DEBUG" = "1" ]; then
+      if grep -E -q "^${var_name}=" "$var_file"; then
+        echo "updating ${var_name}=\"${var_value}\" in $var_file"
       else
-        sed -r "s~^.*($var_name)=.*\$~\1=${var_value}~" "$var_file" > $TMP_ENV_FILE && cat $TMP_ENV_FILE > "$var_file" && rm $TMP_ENV_FILE
+        echo "setting ${var_name}=\"${var_value}\" to $var_file"
       fi
-	  else # this var does not exist in the file
-      echo "setting ${var_name}=\"${var_value}\" to $var_file"
-      # if there is a space in the value, use double quotes to wrap it
-      if [[ "$var_value" =~ \  ]]; then
-        echo "${var_name}=\"$var_value\"" >> "$var_file"
-      else
-        echo "${var_name}=${var_value}" >> "$var_file"
-      fi
-	  fi
+    fi
+    awk -v key="${var_name}" -F= '$1 != key { print $0 }' "$var_file" > "$TMP_ENV_FILE"
+    printf '%s=%s\n' "${var_name}" "$(_quote_env_value "${var_value}")" >> "$TMP_ENV_FILE"
+    cat "$TMP_ENV_FILE" > "$var_file"
+    rm -f "$TMP_ENV_FILE"
 }
 
 # Remove the var from the file
@@ -66,8 +66,11 @@ __remove_var_from_file() {
   local var_name="${1}"
   local var_file="${2}"
   if [ -f "$var_file" ]; then
-    local TMP_ENV_FILE=$(mktemp)
-    sed -r "/^${var_name}=/d" "$var_file" > $TMP_ENV_FILE && cat $TMP_ENV_FILE "$var_file" && rm $TMP_ENV_FILE
+    local TMP_ENV_FILE
+    TMP_ENV_FILE=$(mktemp)
+    sed -r "/^${var_name}=/d" "$var_file" > "$TMP_ENV_FILE"
+    cat "$TMP_ENV_FILE" > "$var_file"
+    rm -f "$TMP_ENV_FILE"
   fi
 }
 
@@ -76,13 +79,24 @@ __remove_var_from_file() {
 __merge_var_files() {
   local src_file="${1}"
   local dest_file="${2}"
-  if [ -f "$src_file" ]; then
-    while IFS= read -r line; do
-      local var_name="${line%%=*}"
-      local var_value="${line#*=}"
-      __save_var_to_file "${var_name}" "${var_value}" "${dest_file}"
-    done < "$src_file"
-  fi
+  [ -f "$src_file" ] || return
+  [ "$src_file" != "$dest_file" ] || return
+
+  while IFS= read -r line; do
+    [[ "$line" =~ ^[A-Za-z_][A-Za-z0-9_]*= ]] || continue
+    local var_name="${line%%=*}"
+    local var_value="${line#*=}"
+
+    if [[ "$var_value" =~ ^\".*\"$ ]]; then
+      var_value="${var_value:1:${#var_value}-2}"
+      var_value="${var_value//\\\"/\"}"
+      var_value="${var_value//\\\$/\$}"
+      var_value="${var_value//\\\`/\`}"
+      var_value="${var_value//\\\\/\\}"
+    fi
+
+    __save_var_to_file "${var_name}" "${var_value}" "${dest_file}"
+  done < "$src_file"
 }
 
 # Set a persistent env var for all runner steps as well as inside the docker container
@@ -118,10 +132,12 @@ persistent_env_load() {
   vars_file="${PERSISTENT_VARS_FILE}"
   if [ -f $vars_file ]; then
     echo "Load vars from $vars_file"
+    set -a # automatically export all variables
     source $vars_file
+    set +a
     #_dump_file $vars_file
     echo "End of vars."
-    if [ ! -f /.dockerenv ]; then
+    if [ ! -f /.dockerenv ] && [ "$vars_file" != "$GITHUB_ENV" ]; then
       __merge_var_files $vars_file $GITHUB_ENV
     fi
   else

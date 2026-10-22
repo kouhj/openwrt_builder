@@ -10,7 +10,9 @@
 set -eo pipefail
 
 # shellcheck disable=SC1090
-source "${BUILDER_WORK_DIR}/scripts/lib/builder.sh"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=./lib/builder.sh
+source "${SCRIPT_DIR}/lib/builder.sh"
 
 if [ -z "${OPENWRT_COMPILE_DIR}" ] || [ -z "${OPENWRT_CUR_DIR}" ] || [ -z "${OPENWRT_SOURCE_DIR}" ]; then
   echo "::error::'OPENWRT_COMPILE_DIR', 'OPENWRT_CUR_DIR' or 'OPENWRT_SOURCE_DIR' is empty" >&2
@@ -22,6 +24,23 @@ if [ "x${TEST}" = "x1" ]; then
   persistent_env_set OPENWRT_CUR_DIR
   exit 0
 fi
+
+apply_one_patch() {
+  local patch_file="$1"
+
+  if patch -d "${OPENWRT_CUR_DIR}" -p0 --forward --dry-run < "${patch_file}" >/dev/null 2>&1; then
+    patch -d "${OPENWRT_CUR_DIR}" -p0 --forward < "${patch_file}"
+    return 0
+  fi
+
+  if patch -d "${OPENWRT_CUR_DIR}" -p0 -R --dry-run < "${patch_file}" >/dev/null 2>&1; then
+    echo "Patch already applied, skipping: ${patch_file}"
+    return 0
+  fi
+
+  echo "::error::Patch failed and does not look already applied: ${patch_file}" >&2
+  return 1
+}
 
 
 if [ ! -f "${OPENWRT_CUR_DIR_CUSTOMIZED_FILE}" ]; then
@@ -39,7 +58,11 @@ if [ ! -f "${OPENWRT_CUR_DIR_CUSTOMIZED_FILE}" ]; then
         set +eo pipefail
       fi
 
-      find "${BUILDER_PROFILE_DIR}/patches" -type f -name '*.patch' -print0 | sort -z | xargs -I % -t -0 -n 1 sh -c "cat '%'  | patch -d '${OPENWRT_CUR_DIR}' -p0 --forward"
+      while IFS= read -r -d '' patch_file; do
+        echo "Applying patch: ${patch_file}"
+        apply_one_patch "${patch_file}"
+      done < <(find "${BUILDER_PROFILE_DIR}/patches" -type f -name '*.patch' -print0 | sort -z)
+
       # To set final status of the subprocess to 0, because outside the parentheses the '-eo pipefail' is still on
       true
     )

@@ -2,8 +2,10 @@
 
 set -eo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
 # shellcheck disable=SC1090
-source "${HOST_WORK_DIR}/scripts/host/docker.sh"
+source "${SCRIPT_DIR}/../../host/docker.sh"
 
 COMPILE_STARTED=1
 persistent_env_set COMPILE_STARTED

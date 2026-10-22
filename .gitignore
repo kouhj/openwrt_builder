@@ -13,3 +13,7 @@
 .actrc.swp
 .events
 .secrets
+
+.log
+.cache/
+.local_env/

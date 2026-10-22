@@ -35,6 +35,7 @@ By storing cache in docker images, BuildWrt significantly decreases compiling du
   - [Important directories](#important-directories)
 - [FAQs](#faqs)
   - [Why all targets seem triggered when only some are intended?](#why-all-targets-seem-triggered-when-only-some-are-intended)
+- [Local Ubuntu test compile](#local-ubuntu-test-compile)
 - [Todo](#todo)
 - [Acknowledgments](#acknowledgments)
 - [License](#license)
@@ -456,6 +457,26 @@ flowchart TB
 ---
 <br><br>
 
+## Local Ubuntu test compile
+
+Requirements:
+- Ubuntu
+- docker
+- sudo
+
+Examples:
+```bash
+bash scripts/local/local_compile.sh -t x64
+bash scripts/local/local_compile.sh -t ax3000t -m single --download-packages
+bash scripts/local/local_compile.sh -t x64 --build-mode test
+bash scripts/local/local_compile_all.sh
+```
+
+Notes:
+- The local script skips registry login/push flow.
+- In normal mode, it calls `compile_ib_sdk.sh` directly.
+- Local cache directories are mapped to `${HOST_WORK_DIR}/.cache/dl_cache` and `${HOST_WORK_DIR}/.cache/kbuilder`.
+
   
 ## Directory Hierarchy
 ```
@@ -553,7 +574,7 @@ This repository currently supports the following device targets:
 |-------------|--------|--------------|-----------|--------------|---------|
 | x64 | Generic x86_64 | x86 | 64 | x86_64 | - |
 | ax6s | Xiaomi Redmi Router AX6S | mediatek | mt7622 | aarch64_cortex-a53 | xiaomi_redmi-router-ax6s |
-| ax3000t | Xiaomi Mi Router AX3000T | mediatek | mt7981 | aarch64_cortex-a53 | xiaomi_mi-router-ax3000t |
+| ax3000t | Xiaomi Mi Router AX3000T | mediatek | filogic | aarch64_cortex-a53 | xiaomi_mi-router-ax3000t |
 | cr6609 | Xiaomi Mi Router CR6609 | ramips | mt7621 | mipsel_24kc | xiaomi_mi-router-cr6609 |
 
 To add a new target, create a directory under `user/<target_name>/` with the same structure as existing targets and update the workflow file.

@@ -22,5 +22,7 @@ if [ -d "${OPENWRT_SOURCE_DIR}" ]; then
 fi
 
 # Save the env vars shared between host and container for the next build
-source "${BUILDER_WORK_DIR}/scripts/lib/builder.sh"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=./lib/builder.sh
+source "${SCRIPT_DIR}/lib/builder.sh"
 save_docker_env_file_in_container

@@ -1,0 +1,461 @@
+#!/bin/bash
+
+set -euo pipefail
+
+########################################################################
+# Functions
+########################################################################
+
+usage() {
+  cat <<'EOF'
+Usage: bash scripts/local/local_compile.sh [options]
+
+Options:
+  -t, --target <name>         Build target (default: x64)
+  -m, --mode <multi|single>   Compile mode (default: multi)
+      --from-step <step>      Start from step and run the rest
+                              01: init_env (01-init_env.sh)
+                              06: get_builder (06-get_builder.sh)
+                              07: download_openwrt (07-download_openwrt.sh)
+                              08: customize (08-customize.sh)
+                              09: prepare_config (09-prepare_config.sh)
+                              10: download_packages (10-download_packages.sh)
+                              11: compile (compile.sh/compile_ib_sdk.sh)
+                              14: organize_files (14-organize_files.sh)
+      --build-mode <normal|test>
+                              Build mode (default: normal)
+      --update-repo           Set OPT_UPDATE_REPO=1
+      --update-feeds          Set OPT_UPDATE_FEEDS=1
+      --package-only          Set OPT_PACKAGE_ONLY=1
+      --download-packages     Run step 10-download_packages.sh
+      --remove-container-before
+                              Remove existing docker container before run
+      --remove-container-after
+                              Remove docker container after run
+      --remove-container      Alias of --remove-container-after (backward compatible)
+      --clean-cache           Remove all local cache/state before run (default: keep)
+  -h, --help                  Show this help and exit
+EOF
+}
+
+log_step() {
+  echo
+  echo "==> $*"
+}
+
+normalize_start_step() {
+  case "$1" in
+    1|01|01-init_env|01-init_env.sh|init|init_env) echo "01" ;;
+    6|06|06-get_builder|06-get_builder.sh|get_builder) echo "06" ;;
+    7|07|07-download_openwrt|07-download_openwrt.sh|download_openwrt) echo "07" ;;
+    8|08|08-customize|08-customize.sh|customize) echo "08" ;;
+    9|09|09-prepare_config|09-prepare_config.sh|prepare_config) echo "09" ;;
+    10|10-download_packages|10-download_packages.sh|download_packages) echo "10" ;;
+    11|compile|11-compile|11-compile.sh) echo "11" ;;
+    14|14-organize_files|14-organize_files.sh|organize_files) echo "14" ;;
+    *) return 1 ;;
+  esac
+}
+
+step_index() {
+  case "$1" in
+    01) echo 1 ;;
+    06) echo 2 ;;
+    07) echo 3 ;;
+    08) echo 4 ;;
+    09) echo 5 ;;
+    10) echo 6 ;;
+    11) echo 7 ;;
+    14) echo 8 ;;
+    *) return 1 ;;
+  esac
+}
+
+should_run_step() {
+  local step="$1"
+  [ "$(step_index "${step}")" -ge "${START_STEP_INDEX}" ]
+}
+
+setup_local_docker_command() {
+  if docker version >/dev/null 2>&1; then
+    return 0
+  fi
+
+  if ! command -v sudo >/dev/null 2>&1; then
+    echo "::error::docker is not accessible and sudo is unavailable." >&2
+    return 1
+  fi
+
+  local use_non_interactive_sudo=0
+  if sudo -n docker version >/dev/null 2>&1; then
+    use_non_interactive_sudo=1
+  elif sudo docker version >/dev/null 2>&1; then
+    use_non_interactive_sudo=0
+  else
+    echo "::error::docker permission denied and sudo docker check failed." >&2
+    echo "Run one of the following, then retry:" >&2
+    echo "  1) sudo usermod -aG docker $USER && re-login" >&2
+    echo "  2) ensure sudo can run docker on this host" >&2
+    return 1
+  fi
+
+  if [ "${use_non_interactive_sudo}" = "1" ]; then
+    local local_bin_dir="${LOCAL_ENV_DIR}/bin"
+    local docker_wrapper="${local_bin_dir}/docker"
+    mkdir -p "${local_bin_dir}"
+    cat >"${docker_wrapper}" <<'EOF'
+#!/bin/bash
+exec sudo -n docker "$@"
+EOF
+    chmod +x "${docker_wrapper}"
+    export PATH="${local_bin_dir}:${PATH}"
+    log_step "docker socket requires sudo; using local sudo docker wrapper"
+    return 0
+  fi
+
+  local local_bin_dir="${LOCAL_ENV_DIR}/bin"
+  local docker_wrapper="${local_bin_dir}/docker"
+  mkdir -p "${local_bin_dir}"
+  cat >"${docker_wrapper}" <<'EOF'
+#!/bin/bash
+exec sudo docker "$@"
+EOF
+  chmod +x "${docker_wrapper}"
+  export PATH="${local_bin_dir}:${PATH}"
+  log_step "docker socket requires sudo; using local docker wrapper (may prompt for sudo password)"
+  return 0
+}
+
+configure_git_proxy() {
+  if [ -z "${git_proxy_cache:-}" ]; then
+    return 0
+  fi
+
+  local rewrite_url="http://${git_proxy_cache}github.com/"
+  git config --global url."${rewrite_url}".insteadOf "https://github.com/"
+}
+
+cleanup() {
+  if [ "${REMOVE_CONTAINER_AFTER}" != "1" ]; then
+    log_step "Keeping container: ${BUILDER_CONTAINER_ID:-<not-created>}"
+    return
+  fi
+  if [ -n "${BUILDER_CONTAINER_ID:-}" ]; then
+    log_step "Removing container: ${BUILDER_CONTAINER_ID}"
+    docker rm -f "${BUILDER_CONTAINER_ID}" >/dev/null 2>&1 || true
+  fi
+}
+
+run_step() {
+  local step_script="$1"
+  log_step "Run $(basename "${step_script}")"
+  bash "${step_script}"
+  persistent_env_load
+}
+
+ensure_local_cached_ib_sdk_env() {
+  BUILDER_ARCH_BASE_DIR="${BUILDER_WORK_DIR}/kbuilder/${BUILD_TARGET}"
+  MY_DOWNLOAD_DIR="${BUILDER_ARCH_BASE_DIR}/download"
+  KOUHJ_SRC_DIR="${BUILDER_WORK_DIR}/kouhj_src"
+
+  OPENWRT_CUR_DIR_CUSTOMIZED_FILE="${OPENWRT_CUR_DIR}/.customized"
+  OPENWRT_CUR_DIR_CONFIGURED_FILE="${OPENWRT_CUR_DIR}/.configured"
+  OPENWRT_IB_DIR_CUSTOMIZED_FILE="${BUILDER_ARCH_BASE_DIR}/ib/.customized"
+  OPENWRT_SDK_DIR_CUSTOMIZED_FILE="${BUILDER_ARCH_BASE_DIR}/sdk/.customized"
+  OPENWRT_IB_DIR_CONFIGURED_FILE="${BUILDER_ARCH_BASE_DIR}/ib/.configured"
+  OPENWRT_SDK_DIR_CONFIGURED_FILE="${BUILDER_ARCH_BASE_DIR}/sdk/.configured"
+
+  local host_arch_base_dir="${HOST_KBUILDER_DIR}/${BUILD_TARGET}"
+  local remote_files="${host_arch_base_dir}/download/list"
+  local ib_file=""
+  local sdk_file=""
+  local mf_file=""
+  local ib_dir_host=""
+  local sdk_dir_host=""
+
+  if [ -f "${remote_files}" ]; then
+    mf_file=$(sed -n -r '/manifest/ s/.*(openwrt.*.manifest).*/\1/p' "${remote_files}")
+    ib_file=$(sed -n -r '/openwrt-imagebuilder/ s/.*(openwrt.*.(xz|zst)).*/\1/p' "${remote_files}")
+    sdk_file=$(sed -n -r '/openwrt-sdk/ s/.*(openwrt.*.(xz|zst)).*/\1/p' "${remote_files}")
+  fi
+
+  if [ -z "${OPENWRT_MF_FILE:-}" ] && [ -n "${mf_file}" ]; then
+    OPENWRT_MF_FILE="${mf_file}"
+  fi
+
+  if [ -z "${OPENWRT_IB_DIR:-}" ] && [ -n "${ib_file}" ]; then
+    OPENWRT_IB_DIR="${BUILDER_ARCH_BASE_DIR}/ib/${ib_file%.tar.*}"
+  fi
+
+  if [ -z "${OPENWRT_SDK_DIR:-}" ] && [ -n "${sdk_file}" ]; then
+    OPENWRT_SDK_DIR="${BUILDER_ARCH_BASE_DIR}/sdk/${sdk_file%.tar.*}"
+  fi
+
+  if [ -z "${OPENWRT_IB_DIR:-}" ] || [ ! -d "${HOST_KBUILDER_DIR}/${BUILD_TARGET}/ib/$(basename "${OPENWRT_IB_DIR:-missing}")" ]; then
+    ib_dir_host=$(find "${host_arch_base_dir}/ib" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | sort | tail -n 1 || true)
+    if [ -n "${ib_dir_host}" ]; then
+      OPENWRT_IB_DIR="${BUILDER_ARCH_BASE_DIR}/ib/$(basename "${ib_dir_host}")"
+    fi
+  fi
+
+  if [ -z "${OPENWRT_SDK_DIR:-}" ] || [ ! -d "${HOST_KBUILDER_DIR}/${BUILD_TARGET}/sdk/$(basename "${OPENWRT_SDK_DIR:-missing}")" ]; then
+    sdk_dir_host=$(find "${host_arch_base_dir}/sdk" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | sort | tail -n 1 || true)
+    if [ -n "${sdk_dir_host}" ]; then
+      OPENWRT_SDK_DIR="${BUILDER_ARCH_BASE_DIR}/sdk/$(basename "${sdk_dir_host}")"
+    fi
+  fi
+
+  persistent_env_set BUILDER_ARCH_BASE_DIR MY_DOWNLOAD_DIR KOUHJ_SRC_DIR \
+    OPENWRT_CUR_DIR_CUSTOMIZED_FILE OPENWRT_CUR_DIR_CONFIGURED_FILE \
+    OPENWRT_IB_DIR_CUSTOMIZED_FILE OPENWRT_IB_DIR_CONFIGURED_FILE \
+    OPENWRT_SDK_DIR_CUSTOMIZED_FILE OPENWRT_SDK_DIR_CONFIGURED_FILE
+
+  if [ -n "${OPENWRT_MF_FILE:-}" ]; then
+    persistent_env_set OPENWRT_MF_FILE
+  fi
+
+  if [ -n "${OPENWRT_IB_DIR:-}" ] && [ -n "${OPENWRT_SDK_DIR:-}" ]; then
+    persistent_env_set OPENWRT_IB_DIR OPENWRT_SDK_DIR
+    return 0
+  fi
+
+  echo "::error::Failed to infer OPENWRT_IB_DIR or OPENWRT_SDK_DIR from local cache (${host_arch_base_dir})" >&2
+  return 1
+}
+
+########################################################################
+# Main
+########################################################################
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+HOST_WORK_DIR="$(cd "${SCRIPT_DIR}/../.." && pwd)"
+
+BUILD_TARGET="x64"
+COMPILE_MODE="multi"
+BUILD_MODE="normal"
+OPT_UPDATE_REPO=0
+OPT_UPDATE_FEEDS=0
+OPT_PACKAGE_ONLY=0
+DOWNLOAD_PACKAGES=0
+REMOVE_CONTAINER_BEFORE=0
+REMOVE_CONTAINER_AFTER=0
+CLEAN_CACHE=0
+START_STEP="01"
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -t|--target)
+      BUILD_TARGET="${2:-}"
+      shift 2
+      ;;
+    -m|--mode)
+      COMPILE_MODE="${2:-}"
+      shift 2
+      ;;
+    --build-mode)
+      BUILD_MODE="${2:-}"
+      shift 2
+      ;;
+    --from-step)
+      START_STEP_RAW="${2:-}"
+      if ! START_STEP="$(normalize_start_step "${START_STEP_RAW}")"; then
+        echo "Invalid --from-step: ${START_STEP_RAW}. Use 01|06|07|08|09|10|11|14" >&2
+        exit 1
+      fi
+      shift 2
+      ;;
+    --update-repo)
+      OPT_UPDATE_REPO=1
+      shift
+      ;;
+    --update-feeds)
+      OPT_UPDATE_FEEDS=1
+      shift
+      ;;
+    --package-only)
+      OPT_PACKAGE_ONLY=1
+      shift
+      ;;
+    --download-packages)
+      DOWNLOAD_PACKAGES=1
+      shift
+      ;;
+    --remove-container-before)
+      REMOVE_CONTAINER_BEFORE=1
+      shift
+      ;;
+    --remove-container-after)
+      REMOVE_CONTAINER_AFTER=1
+      shift
+      ;;
+    --remove-container)
+      REMOVE_CONTAINER_AFTER=1
+      shift
+      ;;
+    --clean-cache)
+      CLEAN_CACHE=1
+      shift
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      echo "Unknown argument: $1" >&2
+      usage
+      exit 1
+      ;;
+  esac
+done
+
+case "${COMPILE_MODE}" in
+  multi) MODE_VALUE='m' ;;
+  single) MODE_VALUE='s' ;;
+  *)
+    echo "Invalid --mode: ${COMPILE_MODE}. Use multi|single" >&2
+    exit 1
+    ;;
+esac
+
+case "${BUILD_MODE}" in
+  normal|test) ;;
+  *)
+    echo "Invalid --build-mode: ${BUILD_MODE}. Use normal|test" >&2
+    exit 1
+    ;;
+esac
+
+START_STEP_INDEX="$(step_index "${START_STEP}")"
+
+LOCAL_ENV_DIR="${HOST_WORK_DIR}/.local_env"
+LOCAL_CACHE_DIR="${HOST_WORK_DIR}/.cache"
+LOCAL_KOUHJ_SRC_DIR="${HOST_WORK_DIR}/kouhj_src"
+KOUHJ_SRC_REPO_URL="${KOUHJ_SRC_REPO_URL:-https://github.com/kouhj/kouhj_openwrt_packages.git}"
+
+if [ "${CLEAN_CACHE}" = "1" ]; then
+  log_step "Cleaning all local cache/state"
+  rm -rf "${LOCAL_CACHE_DIR}"
+  rm -rf "${LOCAL_ENV_DIR}"
+fi
+
+mkdir -p "${LOCAL_ENV_DIR}"
+mkdir -p "${LOCAL_CACHE_DIR}/dl_cache" "${LOCAL_CACHE_DIR}/kbuilder"
+
+setup_local_docker_command
+
+if [ ! -d "${LOCAL_KOUHJ_SRC_DIR}/.git" ]; then
+  log_step "Prepare kouhj_src repository"
+  rm -rf "${LOCAL_KOUHJ_SRC_DIR}"
+  git clone --depth 1 "${KOUHJ_SRC_REPO_URL}" "${LOCAL_KOUHJ_SRC_DIR}"
+fi
+
+export HOST_WORK_DIR
+export BUILD_TARGET
+export BUILD_MODE
+export GITHUB_EVENT_NAME='local'
+export GITHUB_ENV="${LOCAL_ENV_DIR}/github_env_${BUILD_TARGET}.sh"
+export GITHUB_EVENT_PATH="${LOCAL_ENV_DIR}/event.json"
+export DK_USERNAME="${DK_USERNAME:-local}"
+export ACT="${ACT:-false}"
+export HOST_DL_CACHE_DIR="${LOCAL_CACHE_DIR}/dl_cache"
+export HOST_KBUILDER_DIR="${LOCAL_CACHE_DIR}/kbuilder"
+
+export git_proxy_cache=proxy.cid.lab:8080/
+
+configure_git_proxy
+
+if [ "${START_STEP}" = "01" ]; then
+  rm -f "${LOCAL_ENV_DIR}/_persistent_vars.sh" "${GITHUB_ENV}"
+  printf '{}\n' > "${GITHUB_EVENT_PATH}"
+fi
+
+trap cleanup EXIT
+
+OPT_DEBUG="${OPT_DEBUG:-0}"
+
+# shellcheck disable=SC1090
+source "${SCRIPT_DIR}/../lib/gaction.sh"
+
+log_step "Run configuration"
+echo "Start step: ${START_STEP}"
+echo "Local cache dirs:"
+echo "  DL_CACHE: ${HOST_DL_CACHE_DIR}"
+echo "  KBUILDER: ${HOST_KBUILDER_DIR}"
+
+export http_proxy=http://proxy.cid.lab:3128
+export https_proxy=$http_proxy
+export no_proxy=localhost,127.0.0.1,172.16.0.0/12
+persistent_env_set http_proxy https_proxy no_proxy git_proxy_cache
+
+if should_run_step "01"; then
+  log_step "Initialize local build environment"
+  bash "${HOST_WORK_DIR}/scripts/cisteps/build-openwrt/01-init_env.sh"
+fi
+
+persistent_env_load
+
+if [ "${REMOVE_CONTAINER_BEFORE}" = "1" ] && [ -n "${BUILDER_CONTAINER_ID:-}" ] && docker container inspect "${BUILDER_CONTAINER_ID}" >/dev/null 2>&1; then
+  log_step "Removing container before run: ${BUILDER_CONTAINER_ID}"
+  docker rm -f "${BUILDER_CONTAINER_ID}" >/dev/null 2>&1 || true
+fi
+
+if should_run_step "06" && [ -n "${BUILDER_CONTAINER_ID:-}" ] && docker container inspect "${BUILDER_CONTAINER_ID}" >/dev/null 2>&1; then
+  log_step "Remove stale container: ${BUILDER_CONTAINER_ID}"
+  docker rm -f "${BUILDER_CONTAINER_ID}" >/dev/null 2>&1 || true
+fi
+
+OPT_REBUILD=1
+persistent_env_set OPT_REBUILD
+
+persistent_env_set OPT_UPDATE_REPO OPT_UPDATE_FEEDS OPT_PACKAGE_ONLY
+
+if should_run_step "06"; then
+  run_step "${HOST_WORK_DIR}/scripts/cisteps/build-openwrt/06-get_builder.sh"
+
+  for git_site in "github.com" "codeberg.org" "git.openwrt.org" "gitlab.com"; do
+    docker exec -u 0 -i "${BUILDER_CONTAINER_ID}" /bin/bash -lc \
+      "git config --global url.\"http://${git_proxy_cache}${git_site}/\".insteadOf \"https://${git_site}/\""
+  done
+fi
+
+if should_run_step "07"; then
+  run_step "${HOST_WORK_DIR}/scripts/cisteps/build-openwrt/07-00-localproxy.sh"
+  run_step "${HOST_WORK_DIR}/scripts/cisteps/build-openwrt/07-download_openwrt.sh"
+fi
+
+if should_run_step "07" || [ -z "${OPENWRT_IB_DIR:-}" ] || [ -z "${OPENWRT_SDK_DIR:-}" ]; then
+  ensure_local_cached_ib_sdk_env
+  persistent_env_load
+fi
+
+if should_run_step "08"; then
+  run_step "${HOST_WORK_DIR}/scripts/cisteps/build-openwrt/08-customize.sh"
+fi
+
+if should_run_step "09"; then
+  run_step "${HOST_WORK_DIR}/scripts/cisteps/build-openwrt/09-prepare_config.sh"
+fi
+
+if should_run_step "10" && { [ "${DOWNLOAD_PACKAGES}" = "1" ] || [ "${START_STEP}" = "10" ]; }; then
+  run_step "${HOST_WORK_DIR}/scripts/cisteps/build-openwrt/10-download_packages.sh"
+fi
+
+if should_run_step "11"; then
+  log_step "Compile (${BUILD_MODE}, ${COMPILE_MODE})"
+  # shellcheck disable=SC1090
+  source "${SCRIPT_DIR}/../host/docker.sh"
+  if [ "${BUILD_MODE}" = "test" ]; then
+    docker_exec -e MODE="${MODE_VALUE}" "${BUILDER_CONTAINER_ID}" "${BUILDER_WORK_DIR}/scripts/compile.sh"
+  else
+    docker_exec -e MODE="${MODE_VALUE}" "${BUILDER_CONTAINER_ID}" "${BUILDER_WORK_DIR}/scripts/compile_ib_sdk.sh"
+  fi
+  persistent_env_load
+fi
+
+if should_run_step "14"; then
+  run_step "${HOST_WORK_DIR}/scripts/cisteps/build-openwrt/14-organize_files.sh"
+fi
+
+log_step "Build output paths"
+echo "openwrt_firmware: ${HOST_WORK_DIR}/openwrt_firmware"
+echo "openwrt_bin: ${HOST_WORK_DIR}/openwrt_bin"

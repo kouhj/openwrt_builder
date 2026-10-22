@@ -2,8 +2,10 @@
 
 set -eo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
 # shellcheck disable=SC1090
-source "${HOST_WORK_DIR}/scripts/host/docker.sh"
+source "${SCRIPT_DIR}/../../host/docker.sh"
 
 TMP_BUILDER_IMAGE_ID="${BUILDER_IMAGE_ID_INC}-squashtmp"
 docker tag "${BUILDER_IMAGE_ID_INC}" "${TMP_BUILDER_IMAGE_ID}"
