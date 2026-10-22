@@ -161,7 +161,7 @@ jobs:
 
       - name: Step 09 - Prepare config file
         if: env.BUILD_NEEDED == 'yes' && env.SKIP_TARGET == '0'
-        # The following script will set env.CONFIG_STATUS == 'success' if success
+        # The following script will set env.CONFIG_STEP_STATUS == 'success' if success
         run: scripts/cisteps/build-openwrt/09-prepare_config.sh
 
       # Should not call this, as we are using SDK
@@ -178,12 +178,12 @@ jobs:
 
       - name: Step 11 - Compile firmware and packages with multiple threads
         id: mtcompile
-        if: env.BUILD_NEEDED == 'yes' && env.CONFIG_STATUS == 'success' && env.SKIP_TARGET == '0'
+        if: env.BUILD_NEEDED == 'yes' && env.CONFIG_STEP_STATUS == 'success' && env.SKIP_TARGET == '0'
         continue-on-error: true
         run: scripts/cisteps/build-openwrt/11-compile_multi.sh
 
       - name: Step 12 - Compile firmware and packages with single threads when failed
-        if: env.BUILD_NEEDED == 'yes' && env.CONFIG_STATUS == 'success' && env.SKIP_TARGET == '0' && env.COMPILE_STATUS != 'success'
+        if: env.BUILD_NEEDED == 'yes' && env.CONFIG_STEP_STATUS == 'success' && env.SKIP_TARGET == '0' && env.COMPILE_STATUS != 'success'
         run: scripts/cisteps/build-openwrt/12-compile_single.sh
 
       - name: Print disk space

@@ -52,5 +52,9 @@ if [ ! -f "${OPENWRT_IB_DIR_CONFIGURED_FILE}" ] || [ ! -f "${OPENWRT_IB_DIR}/.co
   touch "${OPENWRT_IB_DIR_CONFIGURED_FILE}"
 fi
 
-CONFIG_STATUS="success"
-persistent_env_set CONFIG_STATUS
+# NOTE: do not name this CONFIG_STATUS: Autoconf's configure honours the
+# CONFIG_STATUS environment variable as the output path of the config.status
+# script it generates, so exporting it breaks every autotools package that is
+# compiled afterwards (the script is written to "success" instead).
+CONFIG_STEP_STATUS="success"
+persistent_env_set CONFIG_STEP_STATUS

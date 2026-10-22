@@ -589,6 +589,11 @@ fix_ucode_mods_for_openwrt_sdk() {
 
 compile() {
 	(
+		# Autoconf's configure treats CONFIG_STATUS as the output filename of the
+		# config.status script it generates. Older versions of these scripts kept
+		# our step status in that variable; make sure a stale value inherited from
+		# an existing .local_env never reaches package builds.
+		unset CONFIG_STATUS
 		if [ "x${MODE}" = "xm" ]; then
 			# Allow limiting parallelism (e.g. COMPILE_THREADS=8) on hosts where
 			# a very high -j value triggers build-system races.
