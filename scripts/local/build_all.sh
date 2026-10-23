@@ -24,6 +24,7 @@ JOBS=""
 FROM_STEP=""
 PUSH=0
 DRY_RUN=0
+PARALLEL=0
 LOG_DIR="${HOST_WORK_DIR}/.cache/build-logs"
 
 usage() {
@@ -36,6 +37,7 @@ while [ $# -gt 0 ]; do
     -j|--jobs) JOBS="${2:?}"; shift 2 ;;
     -s|--from-step) FROM_STEP="${2:?}"; shift 2 ;;
     --cache-push) PUSH=1; shift ;;
+    --parallel) PARALLEL=1; shift ;;
     -n|--dry-run) DRY_RUN=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "unknown option: $1" >&2; usage >&2; exit 2 ;;
@@ -60,11 +62,18 @@ fi
 mkdir -p "${LOG_DIR}"
 
 echo "targets : ${target_list[*]}"
-echo "jobs    : ${JOBS} per target ($((${#target_list[@]} * JOBS)) make jobs total, ${NPROC} cores)"
+if [ "${PARALLEL}" = "1" ]; then
+  echo "jobs    : ${JOBS} per target ($((${#target_list[@]} * JOBS)) make jobs total, ${NPROC} cores)"
+  echo "WARNING : parallel mode shares user/current and .local_env between targets;"
+  echo "          it is only safe with per-target checkouts/worktrees."
+else
+  echo "jobs    : ${JOBS} per target, run one target after another"
+fi
 echo "logs    : ${LOG_DIR}/"
 [ -n "${FROM_STEP}" ] && echo "from    : step ${FROM_STEP}"
 
 declare -a pids=() names=() logs=()
+status=0
 for target in "${target_list[@]}"; do
   if [ ! -d "${HOST_WORK_DIR}/user/${target}" ]; then
     echo "skip unknown target: ${target}" >&2
@@ -78,6 +87,20 @@ for target in "${target_list[@]}"; do
   fi
   args=(-t "${target}")
   [ -n "${FROM_STEP}" ] && args+=(--from-step "${FROM_STEP}")
+  if [ "${PARALLEL}" != "1" ]; then
+    # Sequential: the repository keeps per-run state in user/current and
+    # .local_env, so two targets must not run at the same time.
+    if ( cd "${HOST_WORK_DIR}" && COMPILE_THREADS="${JOBS}" SDK_PKG_CACHE_PUSH="${PUSH}" \
+         bash scripts/local/local_compile.sh "${args[@]}" > "${log}" 2>&1 ); then
+      echo "PASS ${target}"
+    else
+      rc=$?
+      echo "FAIL ${target} (rc=${rc}) — tail of ${log}:"
+      tail -25 "${log}" | sed 's/^/    /'
+      status=1
+    fi
+    continue
+  fi
   (
     cd "${HOST_WORK_DIR}" || exit 1
     COMPILE_THREADS="${JOBS}" \
