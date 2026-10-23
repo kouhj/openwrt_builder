@@ -37,10 +37,39 @@ SDK 的构建状态保存在：
 
 只要这个目录保留，`libreadline`、`openssl`、`ncurses` 等依赖只会编译一次，后续 build（包括改了自定义包代码后）直接复用。
 
-对 CI（每次全新 runner）有两种做法：
+## 按包缓存（已实现，kouhj/openwrt_build_cache）
 
-1. 缓存 `.cache/kbuilder/<target>`（`actions/cache`，key 用目标 + SDK 版本 + kouhj_src revision）；
-2. 或只缓存 `staging_dir/target-*` + `build_dir`（体积小一些，但恢复后仍需校验）。
+为了在**全新 SDK 目录 / CI** 上也不必重编依赖，本仓库实现了按包缓存：
+
+```
+.cache/kbuilder/pkg_cache_repo/<target>/<pkg-dir>/<pkg-dir>_<version>_cache.tar.xz
+```
+
+- **保存时机**：SDK 编译成功后（`scripts/compile_ib_sdk.sh` 里调用 `sdk_pkg_cache_save`），对每个已编译的 target 包打包：
+  - `build_dir/target-*/<pkg>*`（含 `.prepared` / `.configured` / `.built` 等 stamp）
+  - `staging_dir/target-*/packages/<pkg>.list` 及其列出的头文件/库
+  - `staging_dir/target-*/stamp/.<pkg>_installed`、`pkginfo/<Package>.*`
+  - `bin/packages/*/*/<Package>-*.apk`
+- **恢复时机**：下次编译前（`sdk_pkg_cache_restore`）把这些 tar 解压回 SDK 目录，make 看到 stamp 后直接跳过编译和 configure。
+- **仓库**：默认 `https://github.com/kouhj/openwrt_build_cache.git`，工作副本在 `.cache/kbuilder/pkg_cache_repo`；容器内自动 `git pull`，`SDK_PKG_CACHE_PUSH=1` 时由 host 端提交并 push（容器里没有 push 凭据）。
+
+环境变量：
+
+| 变量 | 默认 | 说明 |
+|---|---|---|
+| `SDK_PKG_CACHE` | `1` | 总开关 |
+| `SDK_PKG_CACHE_REPO_URL` | `https://github.com/kouhj/openwrt_build_cache.git` | 缓存仓库 |
+| `SDK_PKG_CACHE_PUSH` | `0` | `1` = host 端自动 commit+push |
+| `SDK_PKG_CACHE_PACKAGES` | 空（全部） | 只缓存列出的 pkg-dir，空格分隔 |
+
+注意事项：
+
+- 缓存与 SDK 版本/配置绑定。配置或依赖变化时 OpenWrt 的 hash 命名 stamp 不匹配，只会**重新编译该包**（缓存未命中，不会出错）。
+- 本地 feed 的包（kouhj/openappfilter 等）默认不缓存，它们变得频繁且重编便宜。
+- 目前只缓存 target 包；host 包没有文件清单，无法可靠重建。
+- 仓库会随缓存包数量增长，建议用 `SDK_PKG_CACHE_PACKAGES` 只保留常用依赖，或定期清理旧 target 目录。
+
+实测（ax6s，SDK 25.12.6）：`libmd` 缓存 24K、`readline` 192K、`ncurses` 500K；删除 libmd 的 build_dir/staging/apk 后从缓存恢复，`make package/libmd/compile` 7 秒完成且没有 configure/gcc 调用（原本约 30 秒）。
 
 ## 关于“只编本地包”的 selective build
 
