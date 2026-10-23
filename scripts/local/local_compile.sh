@@ -224,18 +224,10 @@ ensure_local_cached_ib_sdk_env() {
     fi
   fi
 
-  # Point already generated configs at the shared download cache too (a config
-  # regeneration is only done when the configuration fingerprint changes).
-  local sdk_config_host="" ib_config_host=""
-  [ -n "${OPENWRT_SDK_DIR:-}" ] && sdk_config_host="${OPENWRT_SDK_DIR/${BUILDER_WORK_DIR}/${HOST_WORK_DIR}}/.config"
-  [ -n "${OPENWRT_IB_DIR:-}" ] && ib_config_host="${OPENWRT_IB_DIR/${BUILDER_WORK_DIR}/${HOST_WORK_DIR}}/.config"
-  if [ -n "${sdk_config_host}" ] && [ -f "${sdk_config_host}" ]; then
-    sed -i -E "s~^CONFIG_DOWNLOAD_FOLDER=.*~CONFIG_DOWNLOAD_FOLDER=\"${MY_DOWNLOAD_DIR}/sdk\"~" "${sdk_config_host}" 2>/dev/null || true
-  fi
-  if [ -n "${ib_config_host}" ] && [ -f "${ib_config_host}" ]; then
-    sed -i -E "s~^CONFIG_DOWNLOAD_FOLDER=.*~CONFIG_DOWNLOAD_FOLDER=\"${MY_DOWNLOAD_DIR}/ib\"~" "${ib_config_host}" 2>/dev/null || true
-  fi
-
+  # Do not rewrite CONFIG_DOWNLOAD_FOLDER of an existing .config here: changing
+  # the generated config invalidates OpenWrt's hash-named kernel/package stamps
+  # and forces a large rebuild. The shared directory is used when a config is
+  # generated, which is exactly when the fingerprint changes.
   persistent_env_set BUILDER_ARCH_BASE_DIR MY_DOWNLOAD_DIR KOUHJ_SRC_DIR \
     OPENWRT_CUR_DIR_CUSTOMIZED_FILE OPENWRT_CUR_DIR_CONFIGURED_FILE \
     OPENWRT_IB_DIR_CUSTOMIZED_FILE OPENWRT_IB_DIR_CONFIGURED_FILE \
