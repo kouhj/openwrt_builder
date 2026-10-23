@@ -459,6 +459,14 @@ if should_run_step "11"; then
     docker_exec -e MODE="${MODE_VALUE}" "${BUILDER_CONTAINER_ID}" "${BUILDER_WORK_DIR}/scripts/compile_ib_sdk.sh"
   fi
   persistent_env_load
+
+  # The container has no push credentials; commit/push package-cache updates
+  # from the host when SDK_PKG_CACHE_PUSH=1.
+  if [ "x${SDK_PKG_CACHE_PUSH:-0}" = "x1" ]; then
+    # shellcheck source=../lib/sdk_pkg_cache.sh
+    BUILDER_WORK_DIR="${HOST_WORK_DIR}/.cache" source "${SCRIPT_DIR}/../lib/sdk_pkg_cache.sh"
+    BUILDER_WORK_DIR="${HOST_WORK_DIR}/.cache" sdk_pkg_cache_publish "${BUILD_TARGET}"
+  fi
 fi
 
 if should_run_step "14"; then

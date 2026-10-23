@@ -225,6 +225,7 @@ main() {
   if [ -n "${COMPILE_THREADS:-}" ]; then
     persistent_env_set COMPILE_THREADS
     append_docker_exec_env COMPILE_THREADS
+  append_docker_exec_env SDK_PKG_CACHE SDK_PKG_CACHE_REPO_DIR SDK_PKG_CACHE_REPO_URL SDK_PKG_CACHE_PACKAGES
   fi
 }
 

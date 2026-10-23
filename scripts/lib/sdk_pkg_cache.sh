@@ -1,0 +1,205 @@
+#!/bin/bash
+# Per-package SDK build cache.
+#
+# After a package was compiled successfully by the SDK, pack the files that the
+# build system needs to consider it "already built" into
+#   <cache-root>/<target>/<pkg-dir>/<pkg-dir>_<version>_cache.tar.xz
+# and unpack them into a fresh SDK directory next time, so dependencies such as
+# libreadline/openssl/ncurses do not have to be compiled again.
+#
+# Cached per package (paths relative to the SDK directory):
+#   build_dir/target-*/<pkg>*          build tree incl. .prepared/.configured/.built
+#   staging_dir/target-*/packages/<pkg>.list   files the package staged for dependents
+#   the staged files themselves (usr/include, usr/lib, ...)
+#   staging_dir/target-*/stamp/.<pkg>_installed
+#   staging_dir/target-*/pkginfo/<Package>.*   install metadata
+#   bin/packages/*/*/<Package>*<Version>.apk   built binary package(s)
+#
+# Caveats:
+#   - Only target packages are cached (host packages do not record their staged
+#     files, so they cannot be recreated reliably).
+#   - The cache is tied to the SDK version/configuration. If the package
+#     configuration or its dependencies change, OpenWrt's hash-named stamps do
+#     not match and the package is simply rebuilt (cache miss, no breakage).
+#   - The cache is only used as a build-time accelerator; the binary package is
+#     still taken from bin/packages (cached too), so `package/index` and the
+#     ImageBuilder see the same files as after a normal build.
+#
+# Environment:
+#   SDK_PKG_CACHE=0|1            enable/disable (default 1)
+#   SDK_PKG_CACHE_REPO_DIR       cache directory or git clone (default
+#                                ${BUILDER_WORK_DIR}/kbuilder/pkg_cache_repo)
+#   SDK_PKG_CACHE_REPO_URL       git repo to clone/push (default
+#                                https://github.com/kouhj/openwrt_build_cache.git)
+#   SDK_PKG_CACHE_PUSH=0|1       push new/updated caches from the host (default 0)
+#   SDK_PKG_CACHE_PACKAGES       space separated pkg-dir allowlist (default all)
+
+sdk_pkg_cache_enabled() {
+  [ "x${SDK_PKG_CACHE:-1}" != "x0" ]
+}
+
+sdk_pkg_cache_repo_dir() {
+  echo "${SDK_PKG_CACHE_REPO_DIR:-${BUILDER_WORK_DIR:-/home/builder}/kbuilder/pkg_cache_repo}"
+}
+
+# Clone the cache repository when it is missing, and fast-forward it when it is
+# present. Runs inside the container: pulling a public repo needs no credentials.
+sdk_pkg_cache_prepare_repo() {
+  sdk_pkg_cache_enabled || return 0
+  local repo
+  repo="$(sdk_pkg_cache_repo_dir)"
+
+  if [ -d "${repo}/.git" ]; then
+    git -C "${repo}" pull --ff-only -q 2>/dev/null || echo "::warning::cannot update package cache repo ${repo}"
+  elif [ -d "${repo}" ] && [ -n "$(ls -A "${repo}" 2>/dev/null)" ]; then
+    : # plain directory cache, nothing to sync
+  else
+    local url="${SDK_PKG_CACHE_REPO_URL:-https://github.com/kouhj/openwrt_build_cache.git}"
+    mkdir -p "$(dirname "${repo}")"
+    git clone -q "${url}" "${repo}" 2>/dev/null || {
+      echo "::warning::cannot clone package cache repo ${url}; using a local-only cache"
+      mkdir -p "${repo}"
+    }
+  fi
+}
+
+# sdk_pkg_cache_version <packageinfo> <pkg-dir>  -> prints the package version
+sdk_pkg_cache_version() {
+  local info="$1" pkg="$2" version
+  # .packageinfo is a sequence of records ended by a blank line; Source-Makefile
+  # comes before Package/Version, so collect the whole record first.
+  version="$(awk -v p="${pkg}" '
+    /^Source-Makefile: / { sf = $0; next }
+    /^Package: / { name = substr($0, 10); next }
+    /^Version: / { ver = substr($0, 10); next }
+    /^@@$/ {
+      if (sf ~ ("(^|/)" p "/Makefile$")) { print ver; exit }
+      name = ""; ver = ""; sf = ""
+    }
+  ' "${info}" 2>/dev/null)"
+  [ -n "${version}" ] || version="unknown"
+  echo "${version}"
+}
+
+# sdk_pkg_cache_save <sdk-dir> <target>
+sdk_pkg_cache_save() {
+  sdk_pkg_cache_enabled || return 0
+  local sdk="$1" target="$2"
+  local repo info staging list pkg version outdir out
+  local -a files
+  local allow="${SDK_PKG_CACHE_PACKAGES:-}"
+
+  repo="$(sdk_pkg_cache_repo_dir)"
+  info="${sdk}/tmp/.packageinfo"
+  if [ ! -f "${info}" ]; then
+    echo "::warning::no ${info}; skipping package cache save"
+    return 0
+  fi
+
+  for staging in "${sdk}"/staging_dir/target-*/; do
+    [ -d "${staging}/packages" ] || continue
+    for list in "${staging}"/packages/*.list; do
+      [ -f "${list}" ] || continue
+      pkg="$(basename "${list}" .list)"
+      if [ -n "${allow}" ]; then
+        case " ${allow} " in *" ${pkg} "*) ;; *) continue ;; esac
+      fi
+      # Our own feeds change often and are cheap to rebuild; the cache is for
+      # the (mostly official) dependency packages.
+      case "${pkg}" in
+        ksoftethervpn*|vlmcsd*|chnroutes*|config-script*|dnspod-script*|wireguard-script*|smartdns-list-update*|luci-app-vlmcsd*|appfilter*|oaf*|luci-app-oaf*|luci-i18n-oaf*|kmod-oaf*) continue ;;
+      esac
+
+      version="$(sdk_pkg_cache_version "${info}" "${pkg}")"
+      outdir="${repo}/${target}/${pkg}"
+      out="${outdir}/${pkg}_${version}_cache.tar.xz"
+      [ -f "${out}" ] && continue
+
+      files=()
+      local f bd name
+      for bd in "${sdk}"/build_dir/target-*/"${pkg}" "${sdk}"/build_dir/target-*/"${pkg}"-*; do
+        [ -e "${bd}" ] || continue
+        files+=("${bd#"${sdk}"/}")
+      done
+      files+=("${list#"${sdk}"/}")
+      while IFS= read -r f; do
+        f="${f#./}"
+        [ -n "${f}" ] || continue
+        # The list also records directory entries; only tar actual files.
+        if [ -f "${staging}${f}" ] || [ -L "${staging}${f}" ]; then
+          files+=("staging_dir/$(basename "${staging}")/${f}")
+        fi
+      done < "${list}"
+      for f in "${staging}"/stamp/."${pkg}"_installed; do
+        [ -e "${f}" ] && files+=("${f#"${sdk}"/}")
+      done
+      while IFS= read -r name; do
+        [ -n "${name}" ] || continue
+        for f in "${staging}"/pkginfo/"${name}".*; do
+          [ -e "${f}" ] && files+=("${f#"${sdk}"/}")
+        done
+        for f in "${sdk}"/bin/packages/*/*/"${name}"-*.apk; do
+          [ -e "${f}" ] && files+=("${f#"${sdk}"/}")
+        done
+      done < <(awk -v p="${pkg}" '
+        /^Source-Makefile: / { sf = $0; next }
+        /^Package: / { name = substr($0, 10); next }
+        /^@@$/ {
+          if (sf ~ ("(^|/)" p "/Makefile$")) print name
+          name = ""; sf = ""
+        }
+      ' "${info}")
+
+      [ ${#files[@]} -gt 0 ] || continue
+      mkdir -p "${outdir}"
+      if tar -C "${sdk}" -cJf "${out}.tmp" "${files[@]}"; then
+        mv -f "${out}.tmp" "${out}"
+        echo "package cache: saved ${target}/${pkg} (${version}, $(du -h "${out}" | cut -f1))"
+      else
+        rm -f "${out}.tmp"
+        echo "::warning::package cache: failed to pack ${target}/${pkg}"
+      fi
+    done
+  done
+}
+
+# sdk_pkg_cache_restore <sdk-dir> <target>
+sdk_pkg_cache_restore() {
+  sdk_pkg_cache_enabled || return 0
+  local sdk="$1" target="$2"
+  local repo cache count=0
+  repo="$(sdk_pkg_cache_repo_dir)"
+  [ -d "${repo}/${target}" ] || return 0
+
+  while IFS= read -r cache; do
+    [ -n "${cache}" ] || continue
+    if tar -C "${sdk}" -xJf "${cache}" 2>/dev/null; then
+      count=$((count + 1))
+    else
+      echo "::warning::package cache: failed to unpack ${cache}"
+    fi
+  done < <(find "${repo}/${target}" -name "*_cache.tar.xz" -type f 2>/dev/null | sort)
+  [ "${count}" -eq 0 ] || echo "package cache: restored ${count} package(s) for ${target}"
+}
+
+# Host side: commit and push cache updates (needs credentials).
+sdk_pkg_cache_publish() {
+  local target="$1" repo
+  sdk_pkg_cache_enabled || return 0
+  [ "x${SDK_PKG_CACHE_PUSH:-0}" = "x1" ] || return 0
+  repo="$(sdk_pkg_cache_repo_dir)"
+  [ -d "${repo}/.git" ] || return 0
+
+  if [ -z "$(git -C "${repo}" status --porcelain)" ]; then
+    return 0
+  fi
+  git -C "${repo}" add -A
+  git -C "${repo}" -c user.name="${GIT_AUTHOR_NAME:-openwrt-build-cache}" \
+    -c user.email="${GIT_AUTHOR_EMAIL:-build-cache@localhost}" \
+    commit -q -m "cache: ${target} $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  if git -C "${repo}" push -q 2>/dev/null; then
+    echo "package cache: pushed ${target}"
+  else
+    echo "::warning::package cache: push failed (credentials?)"
+  fi
+}

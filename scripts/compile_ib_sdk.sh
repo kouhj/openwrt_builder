@@ -11,6 +11,8 @@ set -eo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=./lib/builder.sh
 source "${SCRIPT_DIR}/lib/builder.sh"
+# shellcheck source=./lib/sdk_pkg_cache.sh
+source "${SCRIPT_DIR}/lib/sdk_pkg_cache.sh"
 if [ -z "${OPENWRT_IB_DIR}" ] || [ -z "${OPENWRT_SDK_DIR}" ] || [ -z "${OPENWRT_SOURCE_DIR}" ]; then
   echo "::error::'OPENWRT_IB_DIR', 'OPENWRT_SDK_DIR' or 'OPENWRT_SOURCE_DIR' is empty" >&2
   exit 1
@@ -28,6 +30,10 @@ fi
 
 # Compile SDK first
 echo "::info::Compiling SDK"
+# Restore previously built dependency packages (libreadline, openssl, ...) so
+# they do not have to be compiled again.
+sdk_pkg_cache_prepare_repo
+sdk_pkg_cache_restore "${OPENWRT_SDK_DIR}" "${BUILD_TARGET}"
 cd "${OPENWRT_SDK_DIR}"
 if [ -f "${OPENWRT_SDK_DIR}/sdk/pre_compile.sh" ]; then
   echo "Executing SDK pre_compile.sh"
@@ -40,6 +46,9 @@ if [ "x${OPT_PACKAGE_ONLY}" != "x1" ]; then
 else
   compile "package/compile" "package/index"
 fi
+
+# Remember the dependency packages that were built, for the next run.
+sdk_pkg_cache_save "${OPENWRT_SDK_DIR}" "${BUILD_TARGET}"
 
 
 # Compile IB
