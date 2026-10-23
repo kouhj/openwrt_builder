@@ -394,7 +394,20 @@ export HOST_KBUILDER_DIR="${LOCAL_CACHE_DIR}/kbuilder"
 
 export git_proxy_cache=proxy.cid.lab:8080/
 
+if [ -n "${EXPLICIT_COMPILE_THREADS}" ]; then
+  export COMPILE_THREADS="${EXPLICIT_COMPILE_THREADS}"
+  for _envfile in "${LOCAL_ENV_DIR}/_persistent_vars.sh" "${GITHUB_ENV}"; do
+    if [ -f "${_envfile}" ]; then
+      sed -i -E "s/^COMPILE_THREADS=.*/COMPILE_THREADS=\"${EXPLICIT_COMPILE_THREADS}\"/" "${_envfile}" 2>/dev/null || true
+    fi
+  done
+fi
+
 configure_git_proxy
+
+# Remember an explicitly exported COMPILE_THREADS before the generated env files
+# of the previous run are sourced, then persist it so containers use it.
+EXPLICIT_COMPILE_THREADS="${COMPILE_THREADS:-}"
 
 if [ "${START_STEP}" = "01" ]; then
   rm -f "${LOCAL_ENV_DIR}/_persistent_vars.sh" "${GITHUB_ENV}"
