@@ -113,6 +113,13 @@ sdk_pkg_cache_save() {
       version="$(sdk_pkg_cache_version "${info}" "${pkg}")"
       outdir="${repo}/${target}/${pkg}"
       out="${outdir}/${pkg}_${version}_cache.tar.xz"
+      # Keep only the most recent version of a package for this target so the
+      # cache repository does not accumulate one tarball per rebuild/version.
+      if [ -d "${outdir}" ]; then
+        find "${outdir}" -maxdepth 1 -name "*_cache.tar.xz" \
+          ! -name "$(basename "${out}")" -delete 2>/dev/null || true
+        rm -f "${outdir}"/*_cache.tar.xz.tmp 2>/dev/null || true
+      fi
       [ -f "${out}" ] && continue
 
       files=()
