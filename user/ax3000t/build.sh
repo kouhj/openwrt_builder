@@ -239,6 +239,7 @@ fi
 log "Assembling the release directory (mkrelease-v2)"
 docker_exec -i -u 0 -w /workspace/port -e "RD03V2_RELEASE_TAG=${TAG}" "${BUILDER_CONTAINER}" bash -s <<EOS
 set -e
+rm -rf "rel-v2-\${RD03V2_RELEASE_TAG}"
 tools/mkrelease-v2.sh --local \
   --expect-repo-url "https://adcds.github.io/openwrt-xiaomi-ax3000t-rd03v2/v2/\${RD03V2_RELEASE_TAG}/packages.adb" \
   "openwrt-v2"
