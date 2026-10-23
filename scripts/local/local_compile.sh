@@ -414,11 +414,12 @@ if [ -f "${LOCAL_ENV_DIR}/_persistent_vars.sh" ]; then
   if [ -n "${_persisted_target}" ] && [ "${_persisted_target}" != "${BUILD_TARGET}" ]; then
     log_step "Persisted environment belongs to '${_persisted_target}'; rebuilding it for '${BUILD_TARGET}'"
     # The generated env files contain container ids, profile paths and the
-    # target itself; drop them so the bootstrap steps recreate everything for
-    # the requested target instead of reusing another target's state.
-    rm -f "${LOCAL_ENV_DIR}/_persistent_vars.sh" "${GITHUB_ENV}"
-    START_STEP="06"
-    START_STEP_INDEX="$(step_index "06")"
+    # target itself. Step 01 recreates them from the requested target's
+    # settings.ini; later steps then bootstrap the right container. The build
+    # caches (SDK/IB directories, download cache) are still reused, so this is
+    # only slightly slower than an incremental restart from step 06.
+    START_STEP="01"
+    START_STEP_INDEX="$(step_index "01")"
   fi
 fi
 
