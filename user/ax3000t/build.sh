@@ -165,6 +165,7 @@ fi
 log "Running community build (log: ${BUILD_LOG})"
 set +e
 docker_exec -u 0 -e "TAG=${TAG}" -e "JOBS=${JOBS}" -e "PREPARE_ONLY=${PREPARE_ONLY}" \
+  -e "FORCE_UNSAFE_CONFIGURE=1" \
   -w /workspace/port "${BUILDER_CONTAINER}" \
   bash -c "set -o pipefail; ${BUILD_DRIVER} 2>&1 | tee /workspace/build.log"
 build_rc=$?
