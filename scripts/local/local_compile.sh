@@ -405,6 +405,19 @@ if [ -n "${EXPLICIT_COMPILE_THREADS}" ]; then
   done
 fi
 
+# The generated env files are shared between runs. When a previous run built a
+# different target, its BUILDER_CONTAINER_ID/BUILD_TARGET leak into steps like
+# 09/11 that are restarted with --from-step, so redo the cheap bootstrap steps
+# to recreate the correct environment.
+if [ -f "${LOCAL_ENV_DIR}/_persistent_vars.sh" ]; then
+  _persisted_target="$(sed -n 's/^BUILD_TARGET="\(.*\)"/\1/p' "${LOCAL_ENV_DIR}/_persistent_vars.sh" | head -n1)"
+  if [ -n "${_persisted_target}" ] && [ "${_persisted_target}" != "${BUILD_TARGET}" ]; then
+    log_step "Persisted environment belongs to '${_persisted_target}'; restarting from step 06"
+    START_STEP="06"
+    START_STEP_INDEX="$(step_index "06")"
+  fi
+fi
+
 configure_git_proxy
 
 # Remember an explicitly exported COMPILE_THREADS before the generated env files
