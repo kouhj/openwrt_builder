@@ -64,7 +64,8 @@ mkdir -p "${CACHE_DIR}" "${OUT_DIR}"
 log "Creating builder container ${BUILDER_CONTAINER} (${BUILDER_IMAGE})"
 "${DOCKER[@]}" run -d --name "${BUILDER_CONTAINER}" --network host -u 0 \
   -e "http_proxy=${HTTP_PROXY_LOCAL}" -e "https_proxy=${HTTPS_PROXY_LOCAL}" \
-  -v "${CACHE_DIR}:/workspace" -v "${OUT_DIR}:/out" -w /workspace \
+  -v "${CACHE_DIR}:/workspace" -v "${OUT_DIR}:/out" \
+  -v "${HOST_WORK_DIR}/user/ax3000t:/rd03v2-target:ro" -w /workspace \
   "${BUILDER_IMAGE}" sleep infinity >/dev/null
 
 # The lab proxy re-signs TLS connections, so curl/wget need to skip certificate
@@ -74,6 +75,70 @@ docker_exec -u 0 "${BUILDER_CONTAINER}" bash -c \
   "printf 'insecure\nproxy = %s\n' '${HTTP_PROXY_LOCAL}' > /root/.curlrc; \
    printf 'check_certificate = off\nuse_proxy = on\nhttp_proxy = %s\nhttps_proxy = %s\n' \
      '${HTTP_PROXY_LOCAL}' '${HTTPS_PROXY_LOCAL}' > /root/.wgetrc"
+
+# Host tools the community build/verify scripts need but the builder image lacks.
+# unsquashfs comes from the squashfs-tools package.
+log "Installing required host tools in the builder container"
+docker_exec -i -u 0 "${BUILDER_CONTAINER}" bash -s <<'EOS'
+set -e
+missing=""
+for tool in cpio bc unsquashfs fdtget; do
+  command -v "${tool}" >/dev/null 2>&1 || missing="${missing} ${tool}"
+done
+if [ -n "${missing}" ]; then
+  pkgs=""
+  for tool in ${missing}; do
+    case "${tool}" in
+      unsquashfs) pkgs="${pkgs} squashfs-tools" ;;
+      fdtget) pkgs="${pkgs} device-tree-compiler" ;;
+      *) pkgs="${pkgs} ${tool}" ;;
+    esac
+  done
+  echo "Installing:${pkgs}"
+  apt-get -qq update
+  DEBIAN_FRONTEND=noninteractive apt-get -qq install -y ${pkgs}
+fi
+# The port's host-side tests need a recent busybox; Ubuntu 22.04 ships 1.30
+# which fails many applet scenarios. Prefer the official static 1.35 build.
+bb_ok=0
+if command -v busybox >/dev/null 2>&1; then
+  bb_ver=$(busybox 2>/dev/null | sed -n '1s/.*v\([0-9][0-9]*\)\.\([0-9][0-9]*\).*/\1 \2/p')
+  if [ -n "${bb_ver}" ]; then
+    set -- ${bb_ver}
+    if [ "$1" -gt 1 ] || { [ "$1" -eq 1 ] && [ "$2" -ge 35 ]; }; then
+      bb_ok=1
+    fi
+  fi
+fi
+if [ "${bb_ok}" = 0 ]; then
+  curl -fsSL --insecure -o /usr/local/bin/busybox \
+    https://busybox.net/downloads/binaries/1.35.0-x86_64-linux-musl/busybox \
+    && chmod +x /usr/local/bin/busybox \
+    || true
+  if ! /usr/local/bin/busybox true 2>/dev/null; then
+    apt-get -qq update
+    DEBIAN_FRONTEND=noninteractive apt-get -qq install -y busybox-static
+  fi
+fi
+EOS
+
+# mkrelease-v2 verifies the assembled release with tools/verify-artifacts.py,
+# which imports install.py from $WS/xiaomi-openwrt-install.
+log "Preparing helper checkouts"
+docker_exec -i -u 0 -w /workspace "${BUILDER_CONTAINER}" bash -s <<'EOS'
+set -e
+git config --global --add http.sslVerify false 2>/dev/null || true
+if [ ! -d /workspace/xiaomi-openwrt-install/.git ]; then
+  rm -rf /workspace/xiaomi-openwrt-install
+  git clone -q --depth 1 https://github.com/ADCDS/xiaomi-openwrt-install.git /workspace/xiaomi-openwrt-install
+fi
+EOS
+
+# The port's release tooling needs Python 3.11 (hashlib.file_digest); the
+# builder image has Python 3.10. Apply a small compatibility patch in both
+# fresh and resumed runs.
+log "Applying Python 3.10 compatibility patch"
+docker_exec -u 0 "${BUILDER_CONTAINER}" python3 /rd03v2-target/patch_py310.py /workspace/port
 
 if [ "${RESUME}" = "1" ]; then
   log "Resuming the prepared build tree (RD03V2_RESUME=1)"
@@ -102,16 +167,6 @@ if [ ! -f keys/v2/private-key.pem ]; then
 fi
 # build.sh refuses to run unless the tree carries the matching public key
 cp -f keys/v2/public-key.pem port/keys/public-key.pem
-# OpenWrt needs these host tools (missing from the builder image)
-missing=""
-for tool in cpio bc; do
-  command -v "${tool}" >/dev/null 2>&1 || missing="${missing} ${tool}"
-done
-if [ -n "${missing}" ]; then
-  echo "Installing missing host tools:${missing}"
-  apt-get -qq update
-  DEBIAN_FRONTEND=noninteractive apt-get -qq install -y ${missing}
-fi
 # build.sh refuses to reuse an existing tree; the download cache (dl-v2) and
 # ccache stay, so only the git checkout has to be recreated.
 rm -rf port/openwrt-v2
@@ -180,6 +235,14 @@ if [ "${PREPARE_ONLY}" = "1" ]; then
   log "PREPARE_ONLY=1: build tree prepared (resume with RD03V2_RESUME=1, tag ${TAG})"
   exit 0
 fi
+
+log "Assembling the release directory (mkrelease-v2)"
+docker_exec -i -u 0 -w /workspace/port -e "RD03V2_RELEASE_TAG=${TAG}" "${BUILDER_CONTAINER}" bash -s <<EOS
+set -e
+tools/mkrelease-v2.sh --local \
+  --expect-repo-url "https://adcds.github.io/openwrt-xiaomi-ax3000t-rd03v2/v2/\${RD03V2_RELEASE_TAG}/packages.adb" \
+  "openwrt-v2"
+EOS
 
 log "Collecting release artifacts"
 docker_exec -i -u 0 -w /workspace "${BUILDER_CONTAINER}" bash -s <<EOS
