@@ -394,6 +394,8 @@ export HOST_KBUILDER_DIR="${LOCAL_CACHE_DIR}/kbuilder"
 
 export git_proxy_cache=proxy.cid.lab:8080/
 
+# Captured again here in case the variable was only set by a wrapper script.
+EXPLICIT_COMPILE_THREADS="${EXPLICIT_COMPILE_THREADS:-${COMPILE_THREADS:-}}"
 if [ -n "${EXPLICIT_COMPILE_THREADS}" ]; then
   export COMPILE_THREADS="${EXPLICIT_COMPILE_THREADS}"
   for _envfile in "${LOCAL_ENV_DIR}/_persistent_vars.sh" "${GITHUB_ENV}"; do
