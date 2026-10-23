@@ -41,6 +41,14 @@ if [ -f "${OPENWRT_SDK_DIR}/sdk/pre_compile.sh" ]; then
 fi
 
 echo "Start Compiling..."
+# A just-regenerated configuration forces package/kernel/linux to clean-build.
+# Build it first: otherwise a parallel `world` can build a kmod package and have
+# its build dir removed by the kernel rebuild.
+if [ -f "${OPENWRT_SDK_DIR}/.config-regenerated" ]; then
+  echo "::info::Fresh SDK configuration: building package/kernel/linux first"
+  compile "package/kernel/linux/compile" || true
+  rm -f "${OPENWRT_SDK_DIR}/.config-regenerated"
+fi
 if [ "x${OPT_PACKAGE_ONLY}" != "x1" ]; then
   # A regenerated SDK configuration makes package/kernel/linux clean-build once.
   # That can race with kmod packages that were built in the same -j world run

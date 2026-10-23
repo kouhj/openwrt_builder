@@ -33,6 +33,10 @@ if [ ! -f "${OPENWRT_SDK_DIR_CONFIGURED_FILE}" ] || [ ! -f "${OPENWRT_SDK_DIR}/.
   openwrt_sdk_install_ksoftethervpn
   openwrt_sdk_install_oaf
   touch "${OPENWRT_SDK_DIR_CONFIGURED_FILE}"
+  # A regenerated configuration makes package/kernel/linux clean-build once.
+  # The compile step consumes this marker to build the kernel package before
+  # `world`, so kernel-module packages are not wiped by the rebuild.
+  touch "${OPENWRT_SDK_DIR}/.config-regenerated"
 fi
 
 # Options derived from the SDK config (CONFIG_TARGET_SUFFIX, CONFIG_ARCH, ...)
