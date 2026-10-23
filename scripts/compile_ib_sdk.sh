@@ -49,7 +49,24 @@ if [ -f "${OPENWRT_SDK_DIR}/.config-regenerated" ]; then
   compile "package/kernel/linux/compile" || true
   rm -f "${OPENWRT_SDK_DIR}/.config-regenerated"
 fi
-if [ "x${OPT_PACKAGE_ONLY}" != "x1" ]; then
+if [ "x${SDK_SELECTIVE:-0}" = "x1" ]; then
+  # Only build the packages that come from our own feeds (plus their dependency
+  # closure, resolved by make). Everything else the ImageBuilder installs is a
+  # pre-built official package.
+  selective_targets=("package/kernel/linux/compile")
+  for feed in ${SDK_SELECTIVE_FEEDS:-kouhj openappfilter}; do
+    for mk in "${OPENWRT_SDK_DIR}"/package/feeds/"${feed}"/*/Makefile; do
+      [ -f "${mk}" ] || continue
+      pkgdir="$(basename "$(dirname "${mk}")")"
+      selective_targets+=("package/feeds/${feed}/${pkgdir}/compile")
+    done
+  done
+  echo "::info::Selective SDK build (${#selective_targets[@]} targets)"
+  if ! compile "${selective_targets[@]}" "package/index"; then
+    echo "::warning::selective SDK build failed; falling back to world"
+    compile
+  fi
+elif [ "x${OPT_PACKAGE_ONLY}" != "x1" ]; then
   # A regenerated SDK configuration makes package/kernel/linux clean-build once.
   # That can race with kmod packages that were built in the same -j world run
   # (their module .ko files disappear). Build the kernel package first and

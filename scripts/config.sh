@@ -73,6 +73,23 @@ if [ "${CONFIG_CHANGED}" = "1" ] || [ ! -f "${OPENWRT_SDK_DIR_CONFIGURED_FILE}" 
   echo "${CONFIG_FP}" > "${CONFIG_FP_FILE}"
 fi
 
+# Optional ccache: rebuilds after a build_dir clean are much faster. The builder
+# image does not ship ccache, install it once per container.
+if [ "x${ENABLE_CCACHE:-0}" = "x1" ] && [ -f "${OPENWRT_SDK_DIR}/.config" ]; then
+  if ! command -v ccache >/dev/null 2>&1; then
+    apt-get -qq update >/dev/null 2>&1 || true
+    DEBIAN_FRONTEND=noninteractive apt-get -qq install -y ccache >/dev/null 2>&1 || true
+  fi
+  if command -v ccache >/dev/null 2>&1; then
+    mkdir -p "${BUILDER_WORK_DIR}/kbuilder/_ccache"
+    config_option_set "${OPENWRT_SDK_DIR}/.config" CONFIG_CCACHE y
+    config_option_set "${OPENWRT_SDK_DIR}/.config" CONFIG_CCACHE_DIR "\"${BUILDER_WORK_DIR}/kbuilder/_ccache\""
+    echo "::info::ccache enabled: ${BUILDER_WORK_DIR}/kbuilder/_ccache"
+  else
+    echo "::warning::ENABLE_CCACHE=1 but ccache is not available"
+  fi
+fi
+
 # Options derived from the SDK config (CONFIG_TARGET_SUFFIX, CONFIG_ARCH, ...)
 # are used by later steps such as the IB rootfs path. Always refresh them: with
 # a cached SDK the config block above is skipped and the variables would be
