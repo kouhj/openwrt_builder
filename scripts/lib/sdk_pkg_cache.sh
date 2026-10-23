@@ -111,6 +111,16 @@ sdk_pkg_cache_save() {
       esac
 
       version="$(sdk_pkg_cache_version "${info}" "${pkg}")"
+      # Kernel-module packages use a placeholder in their version string; use
+      # the real kernel version and strip characters that do not belong in a
+      # file name.
+      if [[ "${version}" == *"<LINUX_VERSION>"* ]]; then
+        local kver
+        kver="$(cat "${sdk}"/staging_dir/target-*/kernel.version 2>/dev/null | head -1)"
+        kver="${kver%%~*}"
+        version="${version//<LINUX_VERSION>/${kver:-unknown}}"
+      fi
+      version="$(printf '%s' "${version}" | tr -c 'A-Za-z0-9._~-' '_')"
       outdir="${repo}/${target}/${pkg}"
       out="${outdir}/${pkg}_${version}_cache.tar.xz"
       # Keep only the most recent version of a package for this target so the

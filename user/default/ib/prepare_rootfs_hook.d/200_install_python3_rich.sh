@@ -1,8 +1,14 @@
 local GID=$(id -g)
 cat > $1/tmp/install.sh <<- EOF
 	#!/bin/sh +x
-	/usr/bin/python3 -m pip install --upgrade pip
-	pip3 install textual  # implicitly installs rich
+	# The lab proxy re-signs TLS connections, so pip's default certificate
+	# check fails against PyPI. Use the mirror configured by
+	# 210_change_pip3_source.sh (or explicit trusted hosts) instead.
+	/usr/bin/python3 -m pip install --index-url http://mirrors.aliyun.com/pypi/simple/ \
+		--trusted-host mirrors.aliyun.com --upgrade pip || true
+	pip3 install --index-url http://mirrors.aliyun.com/pypi/simple/ \
+		--trusted-host mirrors.aliyun.com textual || \
+	pip3 install --trusted-host pypi.org --trusted-host files.pythonhosted.org textual
 	#find /usr ! -user $UID | xargs chown $UID:$GID
 	# /tmp/resolv.conf may exist and cannot be removed
 	rm -rf /tmp/* /tmp/.cache /dev/null || true

@@ -26,9 +26,42 @@ if [ ! -f "${OPENWRT_CUR_DIR_CONFIGURED_FILE}" ]; then
   touch "${OPENWRT_CUR_DIR_CONFIGURED_FILE}"
 fi
 
+# Fingerprint of everything that influences the generated SDK/IB configuration.
+# Regenerating the configuration invalidates OpenWrt's hash-named stamps and
+# forces a large rebuild, so only do it when one of these inputs really changed.
+CONFIG_FP_FILE="$(dirname "${OPENWRT_SDK_DIR_CONFIGURED_FILE}")/.config-fingerprint"
+
+config_fingerprint() {
+  {
+    echo "REPO_VERSION=${REPO_VERSION:-}"
+    echo "OPENWRT_IB_PACKAGES=${OPENWRT_IB_PACKAGES:-}"
+    echo "OPENWRT_IB_DISABLED_SERVICES=${OPENWRT_IB_DISABLED_SERVICES:-}"
+    local f
+    for f in "${BUILDER_PROFILE_DIR}"/settings.ini \
+             "${BUILDER_PROFILE_DIR}"/feeds.conf \
+             "${BUILDER_PROFILE_DIR}"/packages.ssv \
+             "${BUILDER_PROFILE_DIR}"/disabled-services.ssv; do
+      [ -f "${f}" ] && { echo "== ${f}"; cat "${f}"; }
+    done
+    for f in "${BUILDER_PROFILE_DIR}"/sdk/config*.diff "${BUILDER_PROFILE_DIR}"/ib/config*.diff; do
+      [ -f "${f}" ] && { echo "== ${f}"; cat "${f}"; }
+    done
+  } 2>/dev/null | sha256sum | awk '{print $1}'
+}
+
+CONFIG_FP="$(config_fingerprint)"
+CONFIG_FP_OLD="$(cat "${CONFIG_FP_FILE}" 2>/dev/null || true)"
+if [ -z "${CONFIG_FP_OLD}" ]; then
+  # First run with the fingerprint mechanism: trust the already prepared state.
+  echo "${CONFIG_FP}" > "${CONFIG_FP_FILE}"
+  CONFIG_FP_OLD="${CONFIG_FP}"
+fi
+CONFIG_CHANGED=0
+[ "${CONFIG_FP}" = "${CONFIG_FP_OLD}" ] || CONFIG_CHANGED=1
+
 # Require the real generated .config as well: the marker can be stale after the
 # cached SDK/IB directory was cleaned or re-extracted.
-if [ ! -f "${OPENWRT_SDK_DIR_CONFIGURED_FILE}" ] || [ ! -f "${OPENWRT_SDK_DIR}/.config" ]; then
+if [ "${CONFIG_CHANGED}" = "1" ] || [ ! -f "${OPENWRT_SDK_DIR_CONFIGURED_FILE}" ] || [ ! -f "${OPENWRT_SDK_DIR}/.config" ]; then
   generate_openwrt_sdk_config
   openwrt_sdk_install_ksoftethervpn
   openwrt_sdk_install_oaf
@@ -37,6 +70,7 @@ if [ ! -f "${OPENWRT_SDK_DIR_CONFIGURED_FILE}" ] || [ ! -f "${OPENWRT_SDK_DIR}/.
   # The compile step consumes this marker to build the kernel package before
   # `world`, so kernel-module packages are not wiped by the rebuild.
   touch "${OPENWRT_SDK_DIR}/.config-regenerated"
+  echo "${CONFIG_FP}" > "${CONFIG_FP_FILE}"
 fi
 
 # Options derived from the SDK config (CONFIG_TARGET_SUFFIX, CONFIG_ARCH, ...)
@@ -46,7 +80,7 @@ fi
 [ -f "${OPENWRT_SDK_DIR}/.config" ] && get_openwrt_sdk_config_options
 
 
-if [ ! -f "${OPENWRT_IB_DIR_CONFIGURED_FILE}" ] || [ ! -f "${OPENWRT_IB_DIR}/.config" ]; then
+if [ "${CONFIG_CHANGED}" = "1" ] || [ ! -f "${OPENWRT_IB_DIR_CONFIGURED_FILE}" ] || [ ! -f "${OPENWRT_IB_DIR}/.config" ]; then
   generate_openwrt_ib_config
   touch "${OPENWRT_IB_DIR_CONFIGURED_FILE}"
 fi

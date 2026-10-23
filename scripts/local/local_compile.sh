@@ -155,8 +155,22 @@ run_step() {
 
 ensure_local_cached_ib_sdk_env() {
   BUILDER_ARCH_BASE_DIR="${BUILDER_WORK_DIR}/kbuilder/${BUILD_TARGET}"
-  MY_DOWNLOAD_DIR="${BUILDER_ARCH_BASE_DIR}/download"
+  # OpenWrt SDK/ImageBuilder tarballs and pre-built packages are independent of
+  # the target architecture (only the package set differs), so share them
+  # between all targets of the same OpenWrt version instead of downloading a
+  # copy per target.
+  local shared_dl_base="${BUILDER_WORK_DIR}/kbuilder/_download"
+  MY_DOWNLOAD_DIR="${shared_dl_base}/${REPO_VERSION:-unknown}"
   KOUHJ_SRC_DIR="${BUILDER_WORK_DIR}/kouhj_src"
+  mkdir -p "${MY_DOWNLOAD_DIR}"
+  if [ -d "${BUILDER_ARCH_BASE_DIR}/download" ]; then
+    for part in sdk ib pkgs dl; do
+      if [ -d "${BUILDER_ARCH_BASE_DIR}/download/${part}" ]; then
+        mkdir -p "${MY_DOWNLOAD_DIR}/${part}"
+        cp -an "${BUILDER_ARCH_BASE_DIR}/download/${part}/." "${MY_DOWNLOAD_DIR}/${part}/" 2>/dev/null || true
+      fi
+    done
+  fi
 
   OPENWRT_CUR_DIR_CUSTOMIZED_FILE="${OPENWRT_CUR_DIR}/.customized"
   OPENWRT_CUR_DIR_CONFIGURED_FILE="${OPENWRT_CUR_DIR}/.configured"
@@ -203,6 +217,15 @@ ensure_local_cached_ib_sdk_env() {
     if [ -n "${sdk_dir_host}" ]; then
       OPENWRT_SDK_DIR="${BUILDER_ARCH_BASE_DIR}/sdk/$(basename "${sdk_dir_host}")"
     fi
+  fi
+
+  # Point already generated configs at the shared download cache too (a config
+  # regeneration is only done when the configuration fingerprint changes).
+  if [ -n "${OPENWRT_SDK_DIR:-}" ] && [ -f "${OPENWRT_SDK_DIR}/.config" ]; then
+    sed -i -E "s~^CONFIG_DOWNLOAD_FOLDER=.*~CONFIG_DOWNLOAD_FOLDER=\"${MY_DOWNLOAD_DIR}/sdk\"~" "${OPENWRT_SDK_DIR}/.config" 2>/dev/null || true
+  fi
+  if [ -n "${OPENWRT_IB_DIR:-}" ] && [ -f "${OPENWRT_IB_DIR}/.config" ]; then
+    sed -i -E "s~^CONFIG_DOWNLOAD_FOLDER=.*~CONFIG_DOWNLOAD_FOLDER=\"${MY_DOWNLOAD_DIR}/ib\"~" "${OPENWRT_IB_DIR}/.config" 2>/dev/null || true
   fi
 
   persistent_env_set BUILDER_ARCH_BASE_DIR MY_DOWNLOAD_DIR KOUHJ_SRC_DIR \

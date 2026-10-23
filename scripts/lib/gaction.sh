@@ -130,11 +130,18 @@ persistent_env_unset() {
 #  If running inside the runner, the env vars will also be updated to the $GITHUB_ENV file.
 persistent_env_load() {
   vars_file="${PERSISTENT_VARS_FILE}"
+  # An explicitly exported COMPILE_THREADS on the command line wins over the
+  # value stored by a previous run (e.g. COMPILE_THREADS=32 ./local_compile.sh).
+  local _explicit_compile_threads="${COMPILE_THREADS:-}"
   if [ -f $vars_file ]; then
     echo "Load vars from $vars_file"
     set -a # automatically export all variables
     source $vars_file
     set +a
+    if [ -n "${_explicit_compile_threads}" ]; then
+      COMPILE_THREADS="${_explicit_compile_threads}"
+      export COMPILE_THREADS
+    fi
     #_dump_file $vars_file
     echo "End of vars."
     if [ ! -f /.dockerenv ] && [ "$vars_file" != "$GITHUB_ENV" ]; then
