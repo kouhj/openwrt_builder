@@ -90,6 +90,9 @@ rm -f "$IB_MAKE_LOG"
   
 find bin/targets/${CONFIG_TARGET_BOARD}/${CONFIG_TARGET_SUBTARGET}
 
-mkdir -p ${BUILDER_BIN_DIR}/targets/${CONFIG_TARGET_BOARD}/
-# Move to the folder that is accessible by the Host out of the docker
-mv -f bin/targets/${CONFIG_TARGET_BOARD}/${CONFIG_TARGET_SUBTARGET}  ${BUILDER_BIN_DIR}/targets/${CONFIG_TARGET_BOARD}/
+# Move to the folder that is accessible by the Host out of the docker.
+# Remove a previous build's copy first: moving a directory onto an existing
+# directory fails with "Directory not empty".
+rm -rf "${BUILDER_BIN_DIR}/targets/${CONFIG_TARGET_BOARD}/${CONFIG_TARGET_SUBTARGET}"
+mkdir -p "${BUILDER_BIN_DIR}/targets/${CONFIG_TARGET_BOARD}/"
+mv -f "bin/targets/${CONFIG_TARGET_BOARD}/${CONFIG_TARGET_SUBTARGET}" "${BUILDER_BIN_DIR}/targets/${CONFIG_TARGET_BOARD}/"
