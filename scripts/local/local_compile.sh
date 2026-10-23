@@ -162,12 +162,17 @@ ensure_local_cached_ib_sdk_env() {
   local shared_dl_base="${BUILDER_WORK_DIR}/kbuilder/_download"
   MY_DOWNLOAD_DIR="${shared_dl_base}/${REPO_VERSION:-unknown}"
   KOUHJ_SRC_DIR="${BUILDER_WORK_DIR}/kouhj_src"
-  mkdir -p "${MY_DOWNLOAD_DIR}"
-  if [ -d "${BUILDER_ARCH_BASE_DIR}/download" ]; then
+  # This function runs on the host, where the container path /home/builder maps
+  # to the workspace root; use host-visible paths for the local file operations.
+  local shared_dl_base_host="${HOST_KBUILDER_DIR}/_download"
+  local shared_dl_host="${shared_dl_base_host}/${REPO_VERSION:-unknown}"
+  local arch_base_host="${HOST_KBUILDER_DIR}/${BUILD_TARGET}"
+  mkdir -p "${shared_dl_host}"
+  if [ -d "${arch_base_host}/download" ]; then
     for part in sdk ib pkgs dl; do
-      if [ -d "${BUILDER_ARCH_BASE_DIR}/download/${part}" ]; then
-        mkdir -p "${MY_DOWNLOAD_DIR}/${part}"
-        cp -an "${BUILDER_ARCH_BASE_DIR}/download/${part}/." "${MY_DOWNLOAD_DIR}/${part}/" 2>/dev/null || true
+      if [ -d "${arch_base_host}/download/${part}" ]; then
+        mkdir -p "${shared_dl_host}/${part}"
+        cp -an "${arch_base_host}/download/${part}/." "${shared_dl_host}/${part}/" 2>/dev/null || true
       fi
     done
   fi
@@ -221,11 +226,14 @@ ensure_local_cached_ib_sdk_env() {
 
   # Point already generated configs at the shared download cache too (a config
   # regeneration is only done when the configuration fingerprint changes).
-  if [ -n "${OPENWRT_SDK_DIR:-}" ] && [ -f "${OPENWRT_SDK_DIR}/.config" ]; then
-    sed -i -E "s~^CONFIG_DOWNLOAD_FOLDER=.*~CONFIG_DOWNLOAD_FOLDER=\"${MY_DOWNLOAD_DIR}/sdk\"~" "${OPENWRT_SDK_DIR}/.config" 2>/dev/null || true
+  local sdk_config_host="" ib_config_host=""
+  [ -n "${OPENWRT_SDK_DIR:-}" ] && sdk_config_host="${OPENWRT_SDK_DIR/${BUILDER_WORK_DIR}/${HOST_WORK_DIR}}/.config"
+  [ -n "${OPENWRT_IB_DIR:-}" ] && ib_config_host="${OPENWRT_IB_DIR/${BUILDER_WORK_DIR}/${HOST_WORK_DIR}}/.config"
+  if [ -n "${sdk_config_host}" ] && [ -f "${sdk_config_host}" ]; then
+    sed -i -E "s~^CONFIG_DOWNLOAD_FOLDER=.*~CONFIG_DOWNLOAD_FOLDER=\"${MY_DOWNLOAD_DIR}/sdk\"~" "${sdk_config_host}" 2>/dev/null || true
   fi
-  if [ -n "${OPENWRT_IB_DIR:-}" ] && [ -f "${OPENWRT_IB_DIR}/.config" ]; then
-    sed -i -E "s~^CONFIG_DOWNLOAD_FOLDER=.*~CONFIG_DOWNLOAD_FOLDER=\"${MY_DOWNLOAD_DIR}/ib\"~" "${OPENWRT_IB_DIR}/.config" 2>/dev/null || true
+  if [ -n "${ib_config_host}" ] && [ -f "${ib_config_host}" ]; then
+    sed -i -E "s~^CONFIG_DOWNLOAD_FOLDER=.*~CONFIG_DOWNLOAD_FOLDER=\"${MY_DOWNLOAD_DIR}/ib\"~" "${ib_config_host}" 2>/dev/null || true
   fi
 
   persistent_env_set BUILDER_ARCH_BASE_DIR MY_DOWNLOAD_DIR KOUHJ_SRC_DIR \
