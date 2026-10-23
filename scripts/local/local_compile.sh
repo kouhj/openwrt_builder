@@ -412,7 +412,11 @@ fi
 if [ -f "${LOCAL_ENV_DIR}/_persistent_vars.sh" ]; then
   _persisted_target="$(sed -n 's/^BUILD_TARGET="\(.*\)"/\1/p' "${LOCAL_ENV_DIR}/_persistent_vars.sh" | head -n1)"
   if [ -n "${_persisted_target}" ] && [ "${_persisted_target}" != "${BUILD_TARGET}" ]; then
-    log_step "Persisted environment belongs to '${_persisted_target}'; restarting from step 06"
+    log_step "Persisted environment belongs to '${_persisted_target}'; rebuilding it for '${BUILD_TARGET}'"
+    # The generated env files contain container ids, profile paths and the
+    # target itself; drop them so the bootstrap steps recreate everything for
+    # the requested target instead of reusing another target's state.
+    rm -f "${LOCAL_ENV_DIR}/_persistent_vars.sh" "${GITHUB_ENV}"
     START_STEP="06"
     START_STEP_INDEX="$(step_index "06")"
   fi
