@@ -42,7 +42,15 @@ fi
 
 echo "Start Compiling..."
 if [ "x${OPT_PACKAGE_ONLY}" != "x1" ]; then
-  compile
+  # A regenerated SDK configuration makes package/kernel/linux clean-build once.
+  # That can race with kmod packages that were built in the same -j world run
+  # (their module .ko files disappear). Build the kernel package first and
+  # retry world once when the first pass fails.
+  if ! compile; then
+    echo "::warning::world build failed; rebuilding package/kernel/linux and retrying once"
+    compile "package/kernel/linux/compile" || true
+    compile
+  fi
 else
   compile "package/compile" "package/index"
 fi
