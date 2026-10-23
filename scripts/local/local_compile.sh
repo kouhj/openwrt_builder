@@ -409,9 +409,13 @@ fi
 # different target, its BUILDER_CONTAINER_ID/BUILD_TARGET leak into steps like
 # 09/11 that are restarted with --from-step, so redo the cheap bootstrap steps
 # to recreate the correct environment.
+_persisted_target=""
 if [ -f "${LOCAL_ENV_DIR}/_persistent_vars.sh" ]; then
   _persisted_target="$(sed -n 's/^BUILD_TARGET="\(.*\)"/\1/p' "${LOCAL_ENV_DIR}/_persistent_vars.sh" | head -n1)"
-  if [ -n "${_persisted_target}" ] && [ "${_persisted_target}" != "${BUILD_TARGET}" ]; then
+fi
+if [ "${START_STEP}" != "01" ] && [ "${_persisted_target}" != "${BUILD_TARGET}" ]; then
+  _persisted_target="${_persisted_target:-missing}"
+  if true; then
     log_step "Persisted environment belongs to '${_persisted_target}'; rebuilding it for '${BUILD_TARGET}'"
     # The generated env files contain container ids, profile paths and the
     # target itself. Step 01 recreates them from the requested target's
