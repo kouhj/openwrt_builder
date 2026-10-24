@@ -23,6 +23,9 @@
 #   RD03V2_CONTAINER       builder container name (default: rd03v2-builder)
 #   RD03V2_PREPARE_ONLY=1  stop after preparing the build tree (fast preflight)
 #   RD03V2_RESUME=1        continue a tree prepared by RD03V2_PREPARE_ONLY=1
+#   RD03V2_EXTRA_PACKAGES  space separated extra packages (default: the same
+#                          official-feed CLI/network tools the other targets use)
+#   RD03V2_NO_EXTRA=1      do not add extra packages
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -39,6 +42,14 @@ JOBS="${RD03V2_JOBS:-$(nproc)}"
 TAG="${RD03V2_TAG:-DEV-$(date +%Y%m%d-%H%M)}"
 PREPARE_ONLY="${RD03V2_PREPARE_ONLY:-0}"
 RESUME="${RD03V2_RESUME:-0}"
+# Extra packages are limited to the feeds the community tree already carries
+# (packages/luci/routing/telephony/video). The custom kouhj/openappfilter feeds
+# (ksoftethervpn, vlmcsd, oaf, ...) are not part of that tree.
+DEFAULT_EXTRA_PACKAGES="bash vim tmux htop gawk coreutils-stat coreutils-tty less ack nmap tcpdump tcpreplay netcat bind-dig iperf3 ip6tables iptables-mod-extra iptables-mod-nflog kmod-ipt-raw procps-ng-ps procps-ng-watch procps-ng-pkill procps-ng-w wireguard-tools luci-proto-wireguard strongswan-default strongswan-mod-openssl openssh-client openssh-sftp-server python3-pip iw-full smartdns luci-app-smartdns luci-app-pbr pbr luci-app-nlbwmon"
+EXTRA_PACKAGES="${RD03V2_EXTRA_PACKAGES-${DEFAULT_EXTRA_PACKAGES}}"
+if [ "${RD03V2_NO_EXTRA:-0}" = "1" ]; then
+  EXTRA_PACKAGES=""
+fi
 HTTP_PROXY_LOCAL="${http_proxy:-http://proxy.cid.lab:3128}"
 HTTPS_PROXY_LOCAL="${https_proxy:-${HTTP_PROXY_LOCAL}}"
 
@@ -211,7 +222,50 @@ git -C "$NSS_MIRROR_PATH" symbolic-ref HEAD refs/heads/ipq50xx-rebase
 EOS
 fi
 
+inject_extra_packages() {
+  [ -n "${EXTRA_PACKAGES}" ] || return 0
+  log "Adding extra packages: ${EXTRA_PACKAGES}"
+  docker_exec -i -u 0 -w /workspace/port/openwrt-v2 \
+    -e "EXTRA_PACKAGE_LIST=${EXTRA_PACKAGES}" \
+    "${BUILDER_CONTAINER}" bash -s <<'EOS'
+set -e
+cd /workspace/port/openwrt-v2
+for pkg in ${EXTRA_PACKAGE_LIST}; do
+  ./scripts/feeds install "${pkg}" >/dev/null 2>&1 || true
+done
+for pkg in ${EXTRA_PACKAGE_LIST}; do
+  if grep -q "^CONFIG_PACKAGE_${pkg}=" .config; then
+    sed -i -E "s/^CONFIG_PACKAGE_${pkg}=.*/CONFIG_PACKAGE_${pkg}=y/" .config
+  else
+    printf 'CONFIG_PACKAGE_%s=y\n' "${pkg}" >> .config
+  fi
+done
+make defconfig > /workspace/extras-defconfig.log 2>&1 || {
+  echo "make defconfig failed (extra packages)" >&2
+  tail -30 /workspace/extras-defconfig.log >&2
+  exit 1
+}
+echo "Configured extra packages:"
+grep -E "^CONFIG_PACKAGE_(${EXTRA_PACKAGE_LIST// /|})=" .config | head -60 || true
+EOS
+}
+
 if [ "${RESUME}" = "1" ]; then
+  # The tree is already prepared: inject the extra packages and let
+  # finish-build-v2 do the incremental build/verification/release.
+  inject_extra_packages
+  BUILD_DRIVER='./tools/finish-build-v2.sh /workspace/port/openwrt-v2'
+elif [ -n "${EXTRA_PACKAGES}" ] && [ "${PREPARE_ONLY}" != "1" ]; then
+  log "Preparing the build tree before adding extra packages"
+  docker_exec -u 0 -e "TAG=${TAG}" -e "JOBS=${JOBS}" -e "PREPARE_ONLY=1" \
+    -e "FORCE_UNSAFE_CONFIGURE=1" -w /workspace/port "${BUILDER_CONTAINER}" \
+    bash -c "set -o pipefail; ./build.sh 2>&1 | tee /workspace/prepare.log"
+  prep_rc=$?
+  if [ "${prep_rc}" -ne 0 ]; then
+    echo "Prepare stage failed (rc=${prep_rc}); see ${CACHE_DIR}/prepare.log" >&2
+    exit "${prep_rc}"
+  fi
+  inject_extra_packages
   BUILD_DRIVER='./tools/finish-build-v2.sh /workspace/port/openwrt-v2'
 else
   BUILD_DRIVER='./build.sh'
@@ -232,6 +286,7 @@ if [ "${build_rc}" -ne 0 ]; then
 fi
 
 if [ "${PREPARE_ONLY}" = "1" ]; then
+  inject_extra_packages
   log "PREPARE_ONLY=1: build tree prepared (resume with RD03V2_RESUME=1, tag ${TAG})"
   exit 0
 fi
