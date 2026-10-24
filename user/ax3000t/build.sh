@@ -243,6 +243,14 @@ if [ -d /workspace/kouhj_src ]; then
   ./scripts/feeds install ksoftethervpn vlmcsd luci-app-vlmcsd chnroutes \
     luci-app-chnroutes config-script dnspod-script wireguard-script \
     smartdns-list-update >/dev/null 2>&1 || true
+  # ksoftethervpn-base depends on kmod-tun, but the community release policy
+  # (config/image-must-have.txt) requires the base image to *lack* kmod-tun
+  # because that module is only shipped in their package repository. Our image
+  # intentionally ships it for the VPN, so drop that one negative assertion;
+  # all other must/must-not rules stay enforced.
+  if [ -f /workspace/port/config/image-must-have.txt ]; then
+    sed -i '/^!kmod-tun$/d' /workspace/port/config/image-must-have.txt
+  fi
 fi
 for pkg in ${EXTRA_PACKAGE_LIST}; do
   ./scripts/feeds install "${pkg}" >/dev/null 2>&1 || true
