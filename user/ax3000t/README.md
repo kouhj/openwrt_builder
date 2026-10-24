@@ -69,3 +69,29 @@ RD03V2_NO_EXTRA=1 RD03V2_RESUME=1 ... -t ax3000t
   之后再用同一配置构建就是增量；
 - 默认列表包含 `python3-pip` 和 `ack`（会拉入 python3/perl），镜像会从
   ~16.8 MB 增到 ~37.8 MB；不需要可自行缩小 `RD03V2_EXTRA_PACKAGES`。
+
+### 本地 feed（ksoftethervpn / vlmcsd 等）
+
+社区树本身没有这些包。构建容器会把仓库里的 `kouhj_src` 以只读方式挂到
+`/workspace/kouhj_src`，注入阶段在树的 `feeds.conf` 里加入：
+
+```
+src-link kouhj /workspace/kouhj_src
+```
+
+然后用 `scripts/feeds install` 安装并启用：
+
+- ksoftethervpn-base / -client / -server
+- vlmcsd、luci-app-vlmcsd
+- chnroutes、luci-app-chnroutes
+- config-script、dnspod-script、wireguard-script、smartdns-list-update
+
+注意：
+
+- `ksoftethervpn` 依赖 `kmod-tun`，而社区 `config/image-must-have.txt` 要求
+  基础镜像*不含* `kmod-tun`；注入阶段会删除这一条否定断言（其它 must/must-not
+  规则保持不变），否则 verify-v2 会报 `FAIL image has kmod-tun`。
+- `vlmcsd` 上游 GNUmakefile 把 `$(notdir $(CC))` 写进 `-D` 参数，ccache 前缀
+  （`ccache aarch64-...`）里的空格会导致 GCC 把第二个 token 当成源文件而失败；
+  `kouhj_src/vlmcsd/Makefile` 已改为用 `$(TARGET_CROSS)gcc` 编译。
+- 默认镜像约 42.7 MB / 357 个包（含 python3、perl、ksoftethervpn 等）。
