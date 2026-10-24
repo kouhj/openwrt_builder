@@ -239,7 +239,7 @@ if [ -d /workspace/kouhj_src ]; then
   if ! grep -q '^src-link kouhj ' feeds.conf; then
     echo 'src-link kouhj /workspace/kouhj_src' >> feeds.conf
   fi
-  ./scripts/feeds update -a >/dev/null 2>&1 || true
+  ./scripts/feeds update kouhj >/dev/null 2>&1 || true
   ./scripts/feeds install ksoftethervpn vlmcsd luci-app-vlmcsd chnroutes \
     luci-app-chnroutes config-script dnspod-script wireguard-script \
     smartdns-list-update >/dev/null 2>&1 || true
