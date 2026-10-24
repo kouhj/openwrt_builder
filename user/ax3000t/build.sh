@@ -45,7 +45,7 @@ RESUME="${RD03V2_RESUME:-0}"
 # Extra packages are limited to the feeds the community tree already carries
 # (packages/luci/routing/telephony/video). The custom kouhj/openappfilter feeds
 # (ksoftethervpn, vlmcsd, oaf, ...) are not part of that tree.
-DEFAULT_EXTRA_PACKAGES="bash vim tmux htop gawk coreutils-stat coreutils-tty less ack nmap tcpdump tcpreplay netcat bind-dig iperf3 ip6tables-nft iptables-mod-extra iptables-mod-nflog kmod-ipt-raw wireguard-tools luci-proto-wireguard openssh-client openssh-sftp-server python3-pip iw-full smartdns luci-app-smartdns luci-app-pbr pbr luci-app-nlbwmon"
+DEFAULT_EXTRA_PACKAGES="bash vim tmux htop gawk coreutils-stat coreutils-tty less ack nmap tcpdump tcpreplay netcat bind-dig iperf3 ip6tables-nft iptables-mod-extra iptables-mod-nflog kmod-ipt-raw wireguard-tools luci-proto-wireguard openssh-client openssh-sftp-server python3-pip iw-full smartdns luci-app-smartdns luci-app-pbr pbr luci-app-nlbwmon ksoftethervpn-base ksoftethervpn-client ksoftethervpn-server vlmcsd luci-app-vlmcsd chnroutes luci-app-chnroutes config-script dnspod-script wireguard-script smartdns-list-update"
 EXTRA_PACKAGES="${RD03V2_EXTRA_PACKAGES-${DEFAULT_EXTRA_PACKAGES}}"
 if [ "${RD03V2_NO_EXTRA:-0}" = "1" ]; then
   EXTRA_PACKAGES=""
@@ -76,6 +76,7 @@ log "Creating builder container ${BUILDER_CONTAINER} (${BUILDER_IMAGE})"
 "${DOCKER[@]}" run -d --name "${BUILDER_CONTAINER}" --network host -u 0 \
   -e "http_proxy=${HTTP_PROXY_LOCAL}" -e "https_proxy=${HTTPS_PROXY_LOCAL}" \
   -v "${CACHE_DIR}:/workspace" -v "${OUT_DIR}:/out" \
+  -v "${HOST_WORK_DIR}/kouhj_src:/workspace/kouhj_src:ro" \
   -v "${HOST_WORK_DIR}/user/ax3000t:/rd03v2-target:ro" -w /workspace \
   "${BUILDER_IMAGE}" sleep infinity >/dev/null
 
@@ -230,6 +231,19 @@ inject_extra_packages() {
     "${BUILDER_CONTAINER}" bash -s <<'EOS'
 set -e
 cd /workspace/port/openwrt-v2
+# The kouhj packages (ksoftethervpn, vlmcsd, helper scripts, LuCI apps) are not
+# part of the community tree's feeds; expose the local checkout as a src-link
+# feed so scripts/feeds can install them like any other package.
+if [ -d /workspace/kouhj_src ]; then
+  [ -f feeds.conf ] || cp feeds.conf.default feeds.conf
+  if ! grep -q '^src-link kouhj ' feeds.conf; then
+    echo 'src-link kouhj /workspace/kouhj_src' >> feeds.conf
+  fi
+  ./scripts/feeds update -a >/dev/null 2>&1 || true
+  ./scripts/feeds install ksoftethervpn vlmcsd luci-app-vlmcsd chnroutes \
+    luci-app-chnroutes config-script dnspod-script wireguard-script \
+    smartdns-list-update >/dev/null 2>&1 || true
+fi
 for pkg in ${EXTRA_PACKAGE_LIST}; do
   ./scripts/feeds install "${pkg}" >/dev/null 2>&1 || true
 done
