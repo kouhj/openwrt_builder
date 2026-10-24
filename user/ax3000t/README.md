@@ -44,3 +44,28 @@ RD03V2_TAG=DEV-mytest RD03V2_JOBS=16 bash scripts/local/local_compile.sh -t ax30
 - 产物是社区移植固件，不是官方 OpenWrt；内核版本、包仓库地址由社区移植版决定。
 - 刷机请按社区仓库文档操作（`install.py` / RAM installer），不要和 MT7981 版镜像混用。
 - 社区构建要求仓库内 `keys/public-key.pem` 与私钥匹配；本脚本会在本地覆盖该文件。
+
+## 额外软件包
+
+社区构建默认只带 201 个包。通过 `RD03V2_EXTRA_PACKAGES` 可以在准备阶段把其他
+target 常用的官方 feed 软件包加入 `.config`，再进行 `finish-build-v2`：
+
+```bash
+# 默认列表（约 30 个常用工具：bash、vim、tmux、htop、nmap、tcpdump、python3-pip 等）
+RD03V2_RESUME=1 RD03V2_TAG=DEV-... bash scripts/local/local_compile.sh -t ax3000t
+
+# 只加指定包
+RD03V2_EXTRA_PACKAGES="vim tmux htop" RD03V2_RESUME=1 ... -t ax3000t
+
+# 不加任何额外包（回到社区原始镜像）
+RD03V2_NO_EXTRA=1 RD03V2_RESUME=1 ... -t ax3000t
+```
+
+限制：
+
+- 只能使用社区树已有的 feeds（packages/luci/routing/telephony/video），
+  kouhj/openappfilter 的自定义包（ksoftethervpn、vlmcsd、oaf 等）不在其中；
+- 第一次加包会改动 `.config`，触发 host tools/内核/包的全量重建（约 1 小时），
+  之后再用同一配置构建就是增量；
+- 默认列表包含 `python3-pip` 和 `ack`（会拉入 python3/perl），镜像会从
+  ~16.8 MB 增到 ~37.8 MB；不需要可自行缩小 `RD03V2_EXTRA_PACKAGES`。

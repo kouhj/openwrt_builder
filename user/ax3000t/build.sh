@@ -45,7 +45,7 @@ RESUME="${RD03V2_RESUME:-0}"
 # Extra packages are limited to the feeds the community tree already carries
 # (packages/luci/routing/telephony/video). The custom kouhj/openappfilter feeds
 # (ksoftethervpn, vlmcsd, oaf, ...) are not part of that tree.
-DEFAULT_EXTRA_PACKAGES="bash vim tmux htop gawk coreutils-stat coreutils-tty less ack nmap tcpdump tcpreplay netcat bind-dig iperf3 ip6tables iptables-mod-extra iptables-mod-nflog kmod-ipt-raw procps-ng-ps procps-ng-watch procps-ng-pkill procps-ng-w wireguard-tools luci-proto-wireguard strongswan-default strongswan-mod-openssl openssh-client openssh-sftp-server python3-pip iw-full smartdns luci-app-smartdns luci-app-pbr pbr luci-app-nlbwmon"
+DEFAULT_EXTRA_PACKAGES="bash vim tmux htop gawk coreutils-stat coreutils-tty less ack nmap tcpdump tcpreplay netcat bind-dig iperf3 ip6tables-nft iptables-mod-extra iptables-mod-nflog kmod-ipt-raw wireguard-tools luci-proto-wireguard openssh-client openssh-sftp-server python3-pip iw-full smartdns luci-app-smartdns luci-app-pbr pbr luci-app-nlbwmon"
 EXTRA_PACKAGES="${RD03V2_EXTRA_PACKAGES-${DEFAULT_EXTRA_PACKAGES}}"
 if [ "${RD03V2_NO_EXTRA:-0}" = "1" ]; then
   EXTRA_PACKAGES=""
