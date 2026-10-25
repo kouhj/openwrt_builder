@@ -50,6 +50,10 @@ sdk_pkg_cache_prepare_repo() {
   repo="$(sdk_pkg_cache_repo_dir)"
 
   if [ -d "${repo}/.git" ]; then
+    # A previous save may have pruned old versions without pushing; that leaves
+    # tracked deletions behind and makes "git pull --ff-only" fail. The cache
+    # files themselves are disposable, so restore the tracked tree first.
+    git -C "${repo}" checkout -- . >/dev/null 2>&1 || true
     git -C "${repo}" pull --ff-only -q 2>/dev/null || echo "::warning::cannot update package cache repo ${repo}"
   elif [ -d "${repo}" ] && [ -n "$(ls -A "${repo}" 2>/dev/null)" ]; then
     : # plain directory cache, nothing to sync
@@ -196,7 +200,18 @@ sdk_pkg_cache_restore() {
       echo "::warning::package cache: failed to unpack ${cache}"
     fi
   done < <(find "${repo}/${target}" -name "*_cache.tar.xz" -type f 2>/dev/null | sort)
-  [ "${count}" -eq 0 ] || echo "package cache: restored ${count} package(s) for ${target}"
+  if [ "${count}" -gt 0 ]; then
+    # Extraction preserves the archived mtimes. The SDK sources/config are
+    # newer, so some packages were still treated as stale and rebuilt. Refreshing
+    # the restored stamps is safe: hashed stamp names (.configured_<hash> etc.)
+    # are not touched, so a real configuration change still forces a rebuild.
+    find "${sdk}"/build_dir/target-* -maxdepth 2 \
+      \( -name '.built' -o -name '.built_check' -o -name '.configured_*' -o -name '.prepared_*' \) \
+      -exec touch {} + 2>/dev/null || true
+    find "${sdk}"/staging_dir/target-*/stamp -maxdepth 1 -name '.*_installed' -exec touch {} + 2>/dev/null || true
+    find "${sdk}"/staging_dir/target-*/pkginfo -maxdepth 1 -type f -exec touch {} + 2>/dev/null || true
+    echo "package cache: restored ${count} package(s) for ${target}"
+  fi
 }
 
 # Host side: commit and push cache updates (needs credentials).
