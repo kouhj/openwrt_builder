@@ -37,7 +37,26 @@ fi
 
 if [ "x${TEST}" = "x1" ]; then
   mkdir -p "${OPENWRT_COMPILE_DIR}" || true
-  link_bin
+  # The SDK/ImageBuilder tarballs are downloaded for REPO_VERSION (e.g. 25.12.6),
+# but the source tree used to be checked out on REPO_BRANCH (usually master).
+# Its package versions then move with master, so the version-keyed package
+# cache never matches and dependency libraries are rebuilt on every run.
+# Pin the source tree to the release tag that the SDK/IB belong to.
+if [ -n "${REPO_VERSION}" ] && [ "x${REPO_PIN_VERSION:-1}" != "x0" ] \
+   && printf '%s' "${REPO_VERSION}" | grep -qE '^[0-9]+\.[0-9]+'; then
+  _pin_tag="v${REPO_VERSION}"
+  if ! git -C "${OPENWRT_CUR_DIR}" rev-parse -q --verify "refs/tags/${_pin_tag}^{commit}" >/dev/null 2>&1; then
+    git -C "${OPENWRT_CUR_DIR}" fetch -q origin "refs/tags/${_pin_tag}:refs/tags/${_pin_tag}" 2>/dev/null || true
+  fi
+  if git -C "${OPENWRT_CUR_DIR}" rev-parse -q --verify "refs/tags/${_pin_tag}^{commit}" >/dev/null 2>&1; then
+    echo "Pinning OpenWrt source to ${_pin_tag} (SDK/IB release)"
+    git -C "${OPENWRT_CUR_DIR}" checkout -q -f "${_pin_tag}"
+  else
+    echo "::warning::release tag ${_pin_tag} not found; staying on ${REPO_BRANCH}"
+  fi
+fi
+
+link_bin
   exit 0
 fi
 
