@@ -173,7 +173,21 @@ sdk_pkg_cache_save() {
 
       [ ${#files[@]} -gt 0 ] || continue
       mkdir -p "${outdir}"
-      if tar -C "${sdk}" -cJf "${out}.tmp" "${files[@]}"; then
+      # Object/static/archive files are not needed to make the build system
+      # accept the package as built, and they make big caches (openssl alone
+      # used to exceed GitHub's 100 MB per-file limit).
+      if tar -C "${sdk}" -cJf "${out}.tmp" \
+           --exclude='*.o' --exclude='*.o.*' --exclude='*.a' \
+           --exclude='*.lo' --exclude='*.la' --exclude='*.d' \
+           "${files[@]}"; then
+        local max_mb="${SDK_PKG_CACHE_MAX_MB:-90}"
+        local size_mb
+        size_mb=$(( $(stat -c %s "${out}.tmp") / 1048576 ))
+        if [ "${size_mb}" -gt "${max_mb}" ]; then
+          rm -f "${out}.tmp"
+          echo "::warning::package cache: skipping ${target}/${pkg} (${size_mb} MiB > ${max_mb} MiB)"
+          continue
+        fi
         mv -f "${out}.tmp" "${out}"
         echo "package cache: saved ${target}/${pkg} (${version}, $(du -h "${out}" | cut -f1))"
       else
