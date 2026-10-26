@@ -54,7 +54,15 @@ sdk_pkg_cache_prepare_repo() {
     # tracked deletions behind and makes "git pull --ff-only" fail. The cache
     # files themselves are disposable, so restore the tracked tree first.
     git -C "${repo}" checkout -- . >/dev/null 2>&1 || true
-    git -C "${repo}" pull --ff-only -q 2>/dev/null || echo "::warning::cannot update package cache repo ${repo}"
+    if git -C "${repo}" fetch -q 2>/dev/null; then
+      # Local cache commits (not yet pushed) are normal: only fast-forward when
+      # there is nothing local ahead of the remote.
+      if [ "$(git -C "${repo}" rev-list --count '@{u}..HEAD' 2>/dev/null || echo 0)" -eq 0 ]; then
+        git -C "${repo}" merge --ff-only -q '@{u}' 2>/dev/null || true
+      fi
+    else
+      echo "::warning::cannot fetch package cache repo ${repo}"
+    fi
   elif [ -d "${repo}" ] && [ -n "$(ls -A "${repo}" 2>/dev/null)" ]; then
     : # plain directory cache, nothing to sync
   else

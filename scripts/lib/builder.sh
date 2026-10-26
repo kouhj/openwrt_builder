@@ -407,7 +407,7 @@ get_packages_for_ib() {
 	has_pkg_list=1
 	if ! make package_list | awk '{if ($2 == "-") print $1}' > "$PKG_LIST"; then
 		has_pkg_list=0
-		echo "::warning::Failed to generate package_list from ImageBuilder, fallback to manifest/profile package list only"
+		echo "::debug::ImageBuilder package_list is unavailable (apk), using the manifest/profile package lists"
 		touch "$PKG_LIST"
 	fi
 
