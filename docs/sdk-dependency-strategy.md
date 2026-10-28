@@ -43,6 +43,7 @@ SDK 的构建状态保存在：
 
 ```
 .cache/kbuilder/pkg_cache_repo/<target>/<pkg-dir>/<pkg-dir>_<version>_cache.tar.xz
+.cache/kbuilder/pkg_cache_repo/<target>/<pkg-dir>/<pkg-dir>_<version>_cache.tar.xz.partNNN
 ```
 
 - **保存时机**：SDK 编译成功后（`scripts/compile_ib_sdk.sh` 里调用 `sdk_pkg_cache_save`），对每个已编译的 target 包打包：
@@ -51,6 +52,8 @@ SDK 的构建状态保存在：
   - `staging_dir/target-*/stamp/.<pkg>_installed`、`pkginfo/<Package>.*`
   - `bin/packages/*/*/<Package>-*.apk`
 - **恢复时机**：下次编译前（`sdk_pkg_cache_restore`）把这些 tar 解压回 SDK 目录，make 看到 stamp 后直接跳过编译和 configure。
+- **拆分**：单个缓存 tar 超过 `SDK_PKG_CACHE_MAX_MB`（默认 90）时，用 `split` 切成 `.partNNN`（每片 `SDK_PKG_CACHE_PART_MB`，默认 64 MB），恢复时按序 `cat` 后解压。这是为了避开 GitHub 单文件 100 MB 限制（openssl 的 build tree 压缩后约 97 MB）。
+- **GC**：每个 target 的每个包最多保留 `SDK_PKG_CACHE_KEEP_VERSIONS`（默认 3）个最新版本，按文件 mtime 排序，多出的版本连同分片一起删除。
 - **仓库**：默认 `https://github.com/kouhj/openwrt_build_cache.git`，工作副本在 `.cache/kbuilder/pkg_cache_repo`；容器内自动 `git pull`，`SDK_PKG_CACHE_PUSH=1` 时由 host 端提交并 push（容器里没有 push 凭据）。
 
 环境变量：
@@ -61,13 +64,16 @@ SDK 的构建状态保存在：
 | `SDK_PKG_CACHE_REPO_URL` | `https://github.com/kouhj/openwrt_build_cache.git` | 缓存仓库 |
 | `SDK_PKG_CACHE_PUSH` | `0` | `1` = host 端自动 commit+push |
 | `SDK_PKG_CACHE_PACKAGES` | 空（全部） | 只缓存列出的 pkg-dir，空格分隔 |
+| `SDK_PKG_CACHE_MAX_MB` | `90` | 超过该大小的缓存拆分为多个 part |
+| `SDK_PKG_CACHE_PART_MB` | `64` | 每个 part 的大小 |
+| `SDK_PKG_CACHE_KEEP_VERSIONS` | `3` | 每个 target 每个包保留的版本数 |
 
 注意事项：
 
 - 缓存与 SDK 版本/配置绑定。配置或依赖变化时 OpenWrt 的 hash 命名 stamp 不匹配，只会**重新编译该包**（缓存未命中，不会出错）。
 - 本地 feed 的包（kouhj/openappfilter 等）默认不缓存，它们变得频繁且重编便宜。
 - 目前只缓存 target 包；host 包没有文件清单，无法可靠重建。
-- 仓库会随缓存包数量增长，建议用 `SDK_PKG_CACHE_PACKAGES` 只保留常用依赖，或定期清理旧 target 目录。
+- 仓库会随缓存包数量增长；GC 自动保留每包 3 个版本，旧的 target 目录仍需手动清理。
 
 实测（ax6s，SDK 25.12.6）：`libmd` 缓存 24K、`readline` 192K、`ncurses` 500K；删除 libmd 的 build_dir/staging/apk 后从缓存恢复，`make package/libmd/compile` 7 秒完成且没有 configure/gcc 调用（原本约 30 秒）。
 

@@ -33,6 +33,9 @@
 #                                https://github.com/kouhj/openwrt_build_cache.git)
 #   SDK_PKG_CACHE_PUSH=0|1       push new/updated caches from the host (default 0)
 #   SDK_PKG_CACHE_PACKAGES       space separated pkg-dir allowlist (default all)
+#   SDK_PKG_CACHE_MAX_MB         split a cache tarball above this size (default 90)
+#   SDK_PKG_CACHE_PART_MB        size of each split part (default 64)
+#   SDK_PKG_CACHE_KEEP_VERSIONS  versions kept per package/target (default 3)
 
 sdk_pkg_cache_enabled() {
   [ "x${SDK_PKG_CACHE:-1}" != "x0" ]
@@ -93,6 +96,29 @@ sdk_pkg_cache_version() {
   echo "${version}"
 }
 
+# sdk_pkg_cache_gc <pkg-cache-dir>
+# Keep the newest SDK_PKG_CACHE_KEEP_VERSIONS version groups; split parts belong
+# to the group of the unsuffixed file name.
+sdk_pkg_cache_gc() {
+  local outdir="$1"
+  local keep="${SDK_PKG_CACHE_KEEP_VERSIONS:-3}"
+  [ -d "${outdir}" ] || return 0
+  local -a groups=()
+  mapfile -t groups < <(
+    find "${outdir}" -maxdepth 1 -type f \
+      \( -name '*_cache.tar.xz' -o -name '*_cache.tar.xz.part*' \) \
+      -printf '%T@ %f\n' 2>/dev/null |
+    awk '{ b = $2; sub(/\.part[0-9]+$/, "", b); if (($1 + 0) > t[b]) t[b] = $1 + 0 }
+         END { for (b in t) print t[b], b }' |
+    sort -rn |
+    awk '{ $1 = ""; sub(/^ /, ""); print }'
+  )
+  local i
+  for ((i = keep; i < ${#groups[@]}; i++)); do
+    rm -f "${outdir}/${groups[$i]}" "${outdir}/${groups[$i]}".part* 2>/dev/null || true
+  done
+}
+
 # sdk_pkg_cache_save <sdk-dir> <target>
 sdk_pkg_cache_save() {
   sdk_pkg_cache_enabled || return 0
@@ -135,14 +161,11 @@ sdk_pkg_cache_save() {
       version="$(printf '%s' "${version}" | tr -c 'A-Za-z0-9._~-' '_')"
       outdir="${repo}/${target}/${pkg}"
       out="${outdir}/${pkg}_${version}_cache.tar.xz"
-      # Keep only the most recent version of a package for this target so the
-      # cache repository does not accumulate one tarball per rebuild/version.
       if [ -d "${outdir}" ]; then
-        find "${outdir}" -maxdepth 1 -name "*_cache.tar.xz" \
-          ! -name "$(basename "${out}")" -delete 2>/dev/null || true
         rm -f "${outdir}"/*_cache.tar.xz.tmp 2>/dev/null || true
       fi
       [ -f "${out}" ] && continue
+      compgen -G "${out}.part*" >/dev/null 2>&1 && continue
 
       files=()
       local f bd name
@@ -189,15 +212,27 @@ sdk_pkg_cache_save() {
            --exclude='*.lo' --exclude='*.la' --exclude='*.d' \
            "${files[@]}"; then
         local max_mb="${SDK_PKG_CACHE_MAX_MB:-90}"
-        local size_mb
-        size_mb=$(( $(stat -c %s "${out}.tmp") / 1048576 ))
-        if [ "${size_mb}" -gt "${max_mb}" ]; then
-          rm -f "${out}.tmp"
-          echo "::warning::package cache: skipping ${target}/${pkg} (${size_mb} MiB > ${max_mb} MiB)"
-          continue
+        local part_mb="${SDK_PKG_CACHE_PART_MB:-64}"
+        local size_bytes size_mb
+        size_bytes="$(stat -c %s "${out}.tmp")"
+        size_mb=$(( size_bytes / 1048576 ))
+        if [ "${size_bytes}" -gt $(( max_mb * 1048576 )) ]; then
+          # GitHub rejects files over 100 MB, so store big caches as parts.
+          rm -f "${out}".part* 2>/dev/null || true
+          if split -b "${part_mb}M" -d -a 3 "${out}.tmp" "${out}.part"; then
+            rm -f "${out}.tmp"
+            local nparts
+            nparts="$(compgen -G "${out}.part*" | wc -l)"
+            echo "package cache: saved ${target}/${pkg} (${version}, ${size_mb} MiB in ${nparts} parts)"
+          else
+            rm -f "${out}.tmp" "${out}".part* 2>/dev/null || true
+            echo "::warning::package cache: failed to split ${target}/${pkg}"
+          fi
+        else
+          mv -f "${out}.tmp" "${out}"
+          echo "package cache: saved ${target}/${pkg} (${version}, $(du -h "${out}" | cut -f1))"
         fi
-        mv -f "${out}.tmp" "${out}"
-        echo "package cache: saved ${target}/${pkg} (${version}, $(du -h "${out}" | cut -f1))"
+        sdk_pkg_cache_gc "${outdir}"
       else
         rm -f "${out}.tmp"
         echo "::warning::package cache: failed to pack ${target}/${pkg}"
@@ -214,14 +249,29 @@ sdk_pkg_cache_restore() {
   repo="$(sdk_pkg_cache_repo_dir)"
   [ -d "${repo}/${target}" ] || return 0
 
-  while IFS= read -r cache; do
-    [ -n "${cache}" ] || continue
-    if tar -C "${sdk}" -xJf "${cache}" 2>/dev/null; then
+  local -a bases=()
+  mapfile -t bases < <(
+    find "${repo}/${target}" -type f \
+      \( -name '*_cache.tar.xz' -o -name '*_cache.tar.xz.part*' \) 2>/dev/null |
+    sed -E 's/\.part[0-9]+$//' | sort -u
+  )
+  local base
+  for base in "${bases[@]}"; do
+    [ -n "${base}" ] || continue
+    local -a parts=()
+    mapfile -t parts < <(compgen -G "${base}.part*" 2>/dev/null | sort)
+    if [ ${#parts[@]} -gt 0 ]; then
+      if cat "${parts[@]}" | tar -C "${sdk}" -xJf - 2>/dev/null; then
+        count=$((count + 1))
+      else
+        echo "::warning::package cache: failed to unpack ${base} (${#parts[@]} parts)"
+      fi
+    elif tar -C "${sdk}" -xJf "${base}" 2>/dev/null; then
       count=$((count + 1))
     else
-      echo "::warning::package cache: failed to unpack ${cache}"
+      echo "::warning::package cache: failed to unpack ${base}"
     fi
-  done < <(find "${repo}/${target}" -name "*_cache.tar.xz" -type f 2>/dev/null | sort)
+  done
   if [ "${count}" -gt 0 ]; then
     # Extraction preserves the archived mtimes. The SDK sources/config are
     # newer, so some packages were still treated as stale and rebuilt. Refreshing
