@@ -83,6 +83,16 @@ target `packages/`，以及 `bin/packages/aarch64_cortex-a53` 下的各 feed（�
 是镜像的来源，也是 `opkg`/`apk` 的安装源。需要扩充仓库时，在社区树 `.config` 里启用
 更多包、重新完整构建，再执行上面的发布脚本即可。
 
+当前镜像（`r0-6578bcd`）已按“默认配置 + 全部可选包”扩充过一次：`base` 100、`packages`
+105、`luci` 294、`nss` 3、`amneziawg` 3、`kouhj` 11，共 516 个 apk；target `packages/`
+182 个。扩充时的做法是在社区树里临时打开 `CONFIG_ALL=y`（关闭
+`CONFIG_ALL_NONSHARED`）后 `make defconfig`，执行
+`make -j40 -k package/compile package/install`，完成后恢复 `.config`，再运行发布脚本。
+
+发布脚本会自动补齐 target `packages.adb` 中列出、但 target 目录里缺失的 apk（从
+`bin/packages/<arch>/<feed>/` 复制过来），避免 apk 从 target 索引解析到 404 而报
+`unexpected end of file`。
+
 ## settings.ini 关键项
 
 `user/ax3000t/settings.ini`：
@@ -109,6 +119,8 @@ IB_EXTRA_PACKAGES=""                      # 在 manifest 基础上显式追加�
 ```sh
 IB_EXTRA_PACKAGES="kmod-fs-exfat tcpdump"
 ```
+
+已用 `luci-app-sqm` 验证过：镜像 manifest 中出现该包，且镜像从本地仓库安装成功。
 
 这些包必须已经存在于本地镜像的包仓库中（target `packages/` 或
 `packages/<arch>/<feed>/`），否则 IB 会报 `unable to select packages`。若镜像里没有，
