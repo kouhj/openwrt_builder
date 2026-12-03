@@ -1,0 +1,4 @@
+# The packages on the local package server are signed with the build host's
+# local key, which is not part of the ImageBuilder. Disable signature checking
+# for this IB-only build.
+# CONFIG_SIGNATURE_CHECK is not set

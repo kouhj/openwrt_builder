@@ -301,6 +301,33 @@ update_ib_repositories_conf() {
 	add_feed_to_repositories_conf local-telephony file:${OPENWRT_SDK_DIR}/bin/packages/${CONFIG_TARGET_ARCH_PACKAGES}/telephony
 }
 
+# Use the prebuilt package server (the same layout as downloads.openwrt.org)
+# instead of the package directories produced by a local SDK build.
+update_ib_repositories_conf_from_mirror() {
+	local repo_conf="${OPENWRT_IB_DIR}/repositories"
+
+	# The IB tarball carries the feed URLs of the tree it was built from. Those
+	# may point at local build-host paths, so start from a clean list and add
+	# only the repositories provided by PRE_BUILT_PACKAGES_SITE_URL.
+	: > "${repo_conf}"
+
+	# Target-specific packages (kernel modules, board files) live next to the
+	# target artifacts in the release directory.
+	add_feed_to_repositories_conf mirror-target "${OPENWRT_DOWNLOAD_SITE_URL}/packages"
+
+	local feed url
+	for feed in base luci packages routing telephony video nss amneziawg kouhj; do
+		url="${OPENWRT_PACKAGES_URL}/${feed}"
+		# Feeds without any package built have no index; apk refuses to load
+		# such a repository, so only add feeds that the server actually has.
+		if wget --no-check-certificate -q --spider "${url}/packages.adb" 2>/dev/null; then
+			add_feed_to_repositories_conf "mirror-${feed}" "${url}"
+		else
+			echo "::warning::No package index at ${url}/packages.adb; feed '${feed}' skipped"
+		fi
+	done
+}
+
 # Add key-build.pub file for package signature checking
 add_key_file() {
 	local KEY_FILE=$1
@@ -405,7 +432,13 @@ get_packages_for_ib() {
 	# Get the official package list of IB
 	PKG_LIST='/tmp/ib_package.list'
 	has_pkg_list=1
-	if ! make package_list | awk '{if ($2 == "-") print $1}' > "$PKG_LIST"; then
+	if [ "x${IB_MANIFEST_ONLY:-0}" = "x1" ]; then
+		# The manifest already lists the exact packages of the image; do not
+		# query the IB (its apk repository setup may be incomplete for an
+		# SDK_PREBUILT build and the query would fail noisily).
+		has_pkg_list=0
+		: > "$PKG_LIST"
+	elif ! make package_list | awk '{if ($2 == "-") print $1}' > "$PKG_LIST"; then
 		has_pkg_list=0
 		echo "::debug::ImageBuilder package_list is unavailable (apk), using the manifest/profile package lists"
 		touch "$PKG_LIST"
@@ -414,7 +447,7 @@ get_packages_for_ib() {
 	OPENWRT_IB_PACKAGES=$(
 		(
 			awk '{print $1}' "${MY_DOWNLOAD_DIR}/${OPENWRT_MF_FILE}" # Intial packages from the manifest file
-			if compgen -G "${BUILDER_PROFILE_DIR}/ib/packages*.ssv" >/dev/null; then
+			if [ "x${IB_MANIFEST_ONLY:-0}" != "x1" ] && compgen -G "${BUILDER_PROFILE_DIR}/ib/packages*.ssv" >/dev/null; then
 				get_list_from_file ${BUILDER_PROFILE_DIR}/ib/packages*.ssv # Additional packages from the profile dir
 			fi
 			# NOTE: stream to sed below is in the one-word-per-line format, not the space-separated format
@@ -443,6 +476,12 @@ get_packages_for_ib() {
 		OPENWRT_IB_PACKAGES=$(delete_word_from_string "$OPENWRT_IB_PACKAGES" iw)
 		OPENWRT_IB_PACKAGES=$(add_word_to_string "$OPENWRT_IB_PACKAGES" iw-full)
 	fi
+
+	# The manifest and the profile package list may both contain the same
+	# package (e.g. wpad-mbedtls), and the IB appends its own default packages.
+	# Deduplicate so apk does not see conflicting wpad variants.
+	OPENWRT_IB_PACKAGES=$(printf '%s\n' $OPENWRT_IB_PACKAGES | awk 'NF && !seen[$0]++' | tr '\n' ' ')
+	OPENWRT_IB_PACKAGES="${OPENWRT_IB_PACKAGES% }"
 
 	persistent_env_set OPENWRT_IB_PACKAGES
 }

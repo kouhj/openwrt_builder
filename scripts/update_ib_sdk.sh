@@ -59,7 +59,13 @@ OPENWRT_SDK_FILE=$(sed -n -r '/openwrt-sdk/ s/.*(openwrt.*.(xz|zst)).*/\1/p' $RE
 if [ -n "${OPENWRT_IB_FILE}" ]; then
   OPENWRT_IB_DIR="${BUILDER_ARCH_BASE_DIR}/ib/${OPENWRT_IB_FILE%.tar.*}"
 fi
-if [ -n "${OPENWRT_SDK_FILE}" ]; then
+if [ "x${SDK_PREBUILT:-0}" = "x1" ]; then
+  # ImageBuilder-only mode: keep a placeholder SDK directory so the scripts
+  # which require OPENWRT_SDK_DIR still work, but never download or compile an
+  # SDK. Packages are installed from the prebuilt package server instead.
+  OPENWRT_SDK_DIR="${BUILDER_ARCH_BASE_DIR}/sdk/prebuilt"
+  mkdir -p "${OPENWRT_SDK_DIR}"
+elif [ -n "${OPENWRT_SDK_FILE}" ]; then
   OPENWRT_SDK_DIR="${BUILDER_ARCH_BASE_DIR}/sdk/${OPENWRT_SDK_FILE%.tar.*}"
 fi
 
@@ -97,6 +103,7 @@ echo "----------------------------------------------------------------"
 # a package that has to be rebuilt would otherwise try to download its source
 # from the internet again. Seed it from the local download cache.
 ensure_sdk_dl_cache() {
+  [ "x${SDK_PREBUILT:-0}" = "x1" ] && return 0
   local f
   [ -n "${OPENWRT_SDK_DIR}" ] && [ -d "${OPENWRT_SDK_DIR}" ] || return 0
   mkdir -p "${OPENWRT_SDK_DIR}/dl"
@@ -114,8 +121,11 @@ ensure_sdk_dl_cache() {
 }
 
 BUILD_NEEDED='yes'
-if [ "$SNAPSHOT_LIST_STATUS" -eq 1 ] && [ "$KOUHJ_SRC_UPDATED" -eq 0 ]; then
-  # No remote file change and no private source change: nothing to rebuild.
+if [ "$SNAPSHOT_LIST_STATUS" -eq 1 ] && [ "$KOUHJ_SRC_UPDATED" -eq 0 ] \
+   && [ -n "${OPENWRT_IB_DIR}" ] && [ -d "${OPENWRT_IB_DIR}" ] \
+   && { [ "x${SDK_PREBUILT:-0}" = "x1" ] || { [ -n "${OPENWRT_SDK_DIR}" ] && [ -d "${OPENWRT_SDK_DIR}" ]; }; }; then
+  # No remote file change and no private source change, and the extracted
+  # trees are present: nothing to rebuild.
   BUILD_NEEDED='no'
   persistent_env_set BUILD_NEEDED
   ensure_sdk_dl_cache
@@ -132,7 +142,9 @@ done
 # Maintain the current IB/SDK being used
 # Remove the old IB/SDK extracted dir(s) and the tarball if the dir name changes
 [ -n "$CUR_IB_DIR"  -a "$OPENWRT_IB_DIR"  != "$CUR_IB_DIR"  ] && rm -rf ${CUR_IB_DIR}*  ${BUILDER_ARCH_BASE_DIR}/ib/.c* || true
-[ -n "$CUR_SDK_DIR" -a "$OPENWRT_SDK_DIR" != "$CUR_SDK_DIR" ] && rm -rf ${CUR_SDK_DIR}* ${BUILDER_ARCH_BASE_DIR}/sdk/.c* || true
+if [ "x${SDK_PREBUILT:-0}" != "x1" ] && [ -n "$CUR_SDK_DIR" ] && [ "$OPENWRT_SDK_DIR" != "$CUR_SDK_DIR" ]; then
+  rm -rf ${CUR_SDK_DIR}* ${BUILDER_ARCH_BASE_DIR}/sdk/.c*
+fi
 # Delete files that may be stale
 housekeep_local_downloads
 
@@ -141,7 +153,7 @@ if download_openwrt_latest_file $OPENWRT_MF_FILE; then
   persistent_env_set OPENWRT_MF_FILE
 fi
 
-if download_openwrt_latest_file $OPENWRT_IB_FILE; then
+if download_openwrt_latest_file $OPENWRT_IB_FILE || [ ! -d "${OPENWRT_IB_DIR}" ]; then
   [ -f $OPENWRT_IB_DIR_CUSTOMIZED_FILE ] && rm -f $OPENWRT_IB_DIR_CUSTOMIZED_FILE
   [ -f $OPENWRT_IB_DIR_CONFIGURED_FILE ] && rm -f $OPENWRT_IB_DIR_CONFIGURED_FILE
   case "$OPENWRT_IB_FILE" in
@@ -153,7 +165,7 @@ if download_openwrt_latest_file $OPENWRT_IB_FILE; then
   repair_broken_buildbot_symlinks "${OPENWRT_IB_DIR}"
 fi
 
-if download_openwrt_latest_file $OPENWRT_SDK_FILE; then
+if [ "x${SDK_PREBUILT:-0}" != "x1" ] && { download_openwrt_latest_file $OPENWRT_SDK_FILE || [ ! -d "${OPENWRT_SDK_DIR}" ]; }; then
   [ -f $OPENWRT_SDK_DIR_CUSTOMIZED_FILE ] && rm -f $OPENWRT_SDK_DIR_CUSTOMIZED_FILE
   [ -f $OPENWRT_SDK_DIR_CONFIGURED_FILE ] && rm -f $OPENWRT_SDK_DIR_CONFIGURED_FILE
   case "$OPENWRT_SDK_FILE" in
@@ -174,5 +186,11 @@ echo -e "CUR_IB_DIR='$OPENWRT_IB_DIR'\nCUR_SDK_DIR='$OPENWRT_SDK_DIR'\nCUR_KOUHJ
 
 # Make a backup of the config file
 cp -a ${OPENWRT_IB_DIR}/.config ${OPENWRT_IB_DIR}/.config.orig
+
+# In ImageBuilder-only mode the SDK placeholder still needs a .config so the
+# target variables (arch, target suffix, ...) can be derived from it.
+if [ "x${SDK_PREBUILT:-0}" = "x1" ]; then
+  cp -a ${OPENWRT_IB_DIR}/.config.orig ${OPENWRT_SDK_DIR}/.config
+fi
 
 

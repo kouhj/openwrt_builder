@@ -1,97 +1,144 @@
-# Xiaomi AX3000T (RD03v2, Qualcomm IPQ5018) — community build target
+# Xiaomi AX3000T (RD03v2, Qualcomm IPQ5018) — 本地镜像构建目标
 
 这个目标对应的硬件是 **AX3000T 的 RD03v2 版本**：Qualcomm IPQ5018 + QCN6122 5GHz 射频、
 256MB RAM、128MB NAND。它和主线的 `mediatek/filogic` 目标里 `xiaomi_mi-router-ax3000t`
 （MediaTek MT7981，型号 RD03/RD23）不是同一块板子，固件互不兼容。
 
-## 为什么不能用 SDK + ImageBuilder 流程
+支持来自社区移植：
+<https://github.com/ADCDS/openwrt-xiaomi-ax3000t-rd03v2>
+（基于 kuncy7/openwrt-nss-edma，kernel 6.18、Qualcomm NSS，包含 AN8855 2.5G 交换机、
+QCN6122 Wi-Fi、NAND 安装等适配）。
 
-- OpenWrt 25.12.x 的 `qualcommax/ipq50xx` 没有 AX3000T RD03v2 的 profile（该 target 里
-  Xiaomi 只有 AX6000），`mediatek/filogic` 只有 MT7981 版；官方 SDK/IB 的产物里没有
-  这个设备定义，因此无法用 SDK+IB 组装出可启动的镜像。
-- 目前可用的支持来自社区移植：
-  <https://github.com/ADCDS/openwrt-xiaomi-ax3000t-rd03v2>
-  （基于 kuncy7/openwrt-nss-edma，kernel 6.18、Qualcomm NSS，包含 AN8855 2.5G 交换机、
-  QCN6122 Wi-Fi、NAND 安装等适配）。
+## 两种构建方式
 
-## 构建
+| 方式 | 入口 | 说明 |
+| --- | --- | --- |
+| **SDK_PREBUILT（默认，推荐）** | `settings.ini` + 标准 SDK/IB 流程 | 从本地 HTTP 包服务器取 ImageBuilder 和 apk 包组装镜像，不编译 SDK，约 10 分钟 |
+| 社区完整构建 | `user/ax3000t/community-build.sh` | 在原社区树里编译内核/全部包，数小时；用于生成新版包仓库/镜像 |
+
+标准流程与 ax6s/x64 等目标一致：
 
 ```sh
-# 从仓库根目录执行；首次构建会下载数 GB，耗时较长
-bash scripts/local/local_compile.sh -t ax3000t
+bash scripts/local/local_compile.sh -t ax3000t            # 从 01 开始
+bash scripts/local/local_compile.sh -t ax3000t --from-step 09  # 只重跑配置+镜像
+```
 
-# 只准备构建树（快速预检，不执行 make）
-RD03V2_PREPARE_ONLY=1 bash scripts/local/local_compile.sh -t ax3000t
+产物：
+- 仓库内 `openwrt_firmware/`（标准流程的 14 步输出）；
+- 已发布的副本 `/mnt/vfs/openwrt/ax3000t/firmware/<release>/`（见下文“发布”）。
 
-# 可选参数
-RD03V2_TAG=DEV-mytest RD03V2_JOBS=16 bash scripts/local/local_compile.sh -t ax3000t
+## 本地 HTTP 包服务器
+
+本目标是“离线镜像”模式：ImageBuilder 和所有 apk 包都由本地 HTTP 服务器提供，
+布局模仿 `https://downloads.openwrt.org/`：
+
+```
+/mnt/vfs/openwrt/
+├── ax3000t/
+│   ├── releases/r0-6578bcd/
+│   │   ├── targets/qualcommax/ipq50xx/    # ImageBuilder、manifest、metadata、镜像
+│   │   └── packages/aarch64_cortex-a53/   # base/luci/packages/nss/amneziawg/kouhj
+│   └── firmware/r0-6578bcd/               # 构建产物副本
+└── git/                                   # 可选的源码镜像
+```
+
+服务器脚本（systemd 服务 `openwrt-local-pkg`，默认 8080 端口）：
+
+```sh
+bash scripts/local/local_pkg_server.sh start|stop|restart|status|url
+# 默认根目录 /mnt/vfs/openwrt，端口 8080，可用环境变量覆盖：
+# OPENWRT_LOCAL_MIRROR_ROOT、OPENWRT_LOCAL_PKG_PORT、OPENWRT_LOCAL_PKG_BIND
+```
+
+`settings.ini` 里的地址必须用**宿主机 IP**，不能用 `127.0.0.1`（构建容器使用 bridge 网络）：
+
+```sh
+PRE_BUILT_PACKAGES_SITE_URL="http://172.16.20.206:8080/ax3000t"
+```
+
+换机器/换网段时改这一行即可；容器内可达性可用下面的命令验证：
+
+```sh
+sudo -n docker exec openwrt-builder-ax3000t wget -qO- \
+  http://172.16.20.206:8080/ax3000t/releases/r0-6578bcd/targets/qualcommax/ipq50xx/version.buildinfo
+```
+
+### 发布/更新镜像内容
+
+社区树完整构建完成后（`community-build.sh`），把 IB/包/元数据发布到镜像目录：
+
+```sh
+bash scripts/local/publish_ax3000t_mirror.sh            # 默认从 .cache/rd03v2/port/openwrt-v2 发布
+# 或指定源树/根目录/版本：
+MIRROR_SRC_TREE=... MIRROR_ROOT=/mnt/vfs/openwrt MIRROR_RELEASE=r0-xxxxxxx \
+  bash scripts/local/publish_ax3000t_mirror.sh
+```
+
+脚本会复制 ImageBuilder/SDK 压缩包、manifest、`*.buildinfo`、`profiles.json`、镜像、
+target `packages/`，以及 `bin/packages/aarch64_cortex-a53` 下的各 feed（没有
+`packages.adb` 的空 feed 会跳过），并重新生成 `sha256sums`。
+
+## settings.ini 关键项
+
+`user/ax3000t/settings.ini`：
+
+```sh
+REPO_URL="file:///home/builder/kbuilder/ax3000t/src.git"  # 本地裸仓库，仅作源码戳
+REPO_BRANCH="ax3000t-r0"
+REPO_VERSION="r0-6578bcd"                 # 非 x.y 形式 → 不尝试 checkout release tag
+CONFIG_TARGET_BOARD="qualcommax"
+CONFIG_TARGET_SUBTARGET="ipq50xx"
+CONFIG_TARGET_ARCH_PACKAGES="aarch64_cortex-a53"
+PRE_BUILT_PACKAGES_SITE_URL="http://172.16.20.206:8080/ax3000t"
+SDK_PREBUILT="1"                          # 跳过 SDK 编译，只下载/使用 IB
+IB_MANIFEST_ONLY="1"                      # 包列表以官方 manifest 为准
+```
+
+`IB_MANIFEST_ONLY=1` 时 `ib/packages.ssv` 不再参与列表，镜像内容完全由社区 manifest
+决定（当前 357 个包，含 ksoftethervpn、vlmcsd、smartdns、pbr 等）。这也是 SDK_PREBUILT
+模式能保证“镜像 == 社区构建产物”的原因。
+
+`user/ax3000t/ib/profile.ssv` = `xiaomi_mi-router-ax3000t-v2`；`ib/config.diff` 关闭
+`CONFIG_SIGNATURE_CHECK`（本地包签名密钥不在 IB 内）。
+
+## SDK_PREBUILT 流程做了什么
+
+1. 07 步只下载 ImageBuilder + manifest + `sha256sums`/`*.buildinfo`，SDK 目录用占位；
+2. 09 步用 `update_ib_repositories_conf_from_mirror()` 把 IB 的 `repositories`
+   指向本地服务器的 target `packages/` 和各 feed，缺 `packages.adb` 的 feed 跳过；
+3. 11 步跳过 SDK 编译，直接 `make image PROFILE=... PACKAGES="<manifest 列表>"`；
+   构建前把 IB `target/linux/qualcommax/Makefile` 默认的 `wpad-basic-mbedtls`
+   改成 manifest 使用的 `wpad-mbedtls`（apk 不允许两者共存）。
+
+## 社区完整构建（生成新镜像内容时用）
+
+```sh
+# 首次或更换配置后；耗时数小时
+RD03V2_TAG=DEV-mytest RD03V2_JOBS=32 bash user/ax3000t/community-build.sh
+
+# 只准备树，不执行 make
+RD03V2_PREPARE_ONLY=1 bash user/ax3000t/community-build.sh
+
+# 续跑
+RD03V2_RESUME=1 RD03V2_TAG=DEV-... bash user/ax3000t/community-build.sh
 ```
 
 脚本行为：
 
-1. 在 `.cache/rd03v2/` 下克隆社区移植仓库（`port/`）；
-2. 生成一套**本地**签名密钥（`.cache/rd03v2/keys/v2/`），因为移植版的 `build.sh`
-   要求仓库内 `keys/public-key.pem` 与签名私钥匹配；上游的私钥不公开。生成的镜像会用
-   这个本地密钥签名；
-3. 在 `kouhj/openwrt-buildenv` 容器内运行社区 `build.sh`（构建日志
-   `.cache/rd03v2/build.log`）；
-4. 构建产物复制到 `openwrt_firmware/rd03v2/`。
+1. 在 `.cache/rd03v2/` 下克隆社区移植仓库（`port/`），并按 `upstream.lock` 准备 nss 镜像；
+2. 生成**本地**签名密钥（`.cache/rd03v2/keys/v2/`），替换树内 `keys/public-key.pem`；
+3. 在 `rd03v2-builder` 容器里运行社区 `tools/finish-build-v2.sh`，再 `mkrelease-v2`；
+4. 产物复制到 `openwrt_firmware/rd03v2/`。
 
-缓存/工作目录：`.cache/rd03v2/{port,mirrors,dl-v2,ccache-v2,v2-tmp}`，删除后即完全重来。
+额外软件包通过 `RD03V2_EXTRA_PACKAGES`（默认约 30 个）或 `RD03V2_NO_EXTRA=1` 控制；
+社区树通过 `src-link kouhj /workspace/kouhj_src` 挂载本仓库的 `kouhj_src` 本地 feed。
+构建日志：`.cache/rd03v2/build.log`。
+
+缓存/工作目录：`.cache/rd03v2/{port,mirrors,dl-v2,ccache-v2,v2-tmp}`，删除后完全重来。
 
 ## 注意
 
 - 产物是社区移植固件，不是官方 OpenWrt；内核版本、包仓库地址由社区移植版决定。
 - 刷机请按社区仓库文档操作（`install.py` / RAM installer），不要和 MT7981 版镜像混用。
-- 社区构建要求仓库内 `keys/public-key.pem` 与私钥匹配；本脚本会在本地覆盖该文件。
-
-## 额外软件包
-
-社区构建默认只带 201 个包。通过 `RD03V2_EXTRA_PACKAGES` 可以在准备阶段把其他
-target 常用的官方 feed 软件包加入 `.config`，再进行 `finish-build-v2`：
-
-```bash
-# 默认列表（约 30 个常用工具：bash、vim、tmux、htop、nmap、tcpdump、python3-pip 等）
-RD03V2_RESUME=1 RD03V2_TAG=DEV-... bash scripts/local/local_compile.sh -t ax3000t
-
-# 只加指定包
-RD03V2_EXTRA_PACKAGES="vim tmux htop" RD03V2_RESUME=1 ... -t ax3000t
-
-# 不加任何额外包（回到社区原始镜像）
-RD03V2_NO_EXTRA=1 RD03V2_RESUME=1 ... -t ax3000t
-```
-
-限制：
-
-- 只能使用社区树已有的 feeds（packages/luci/routing/telephony/video），
-  kouhj/openappfilter 的自定义包（ksoftethervpn、vlmcsd、oaf 等）不在其中；
-- 第一次加包会改动 `.config`，触发 host tools/内核/包的全量重建（约 1 小时），
-  之后再用同一配置构建就是增量；
-- 默认列表包含 `python3-pip` 和 `ack`（会拉入 python3/perl），镜像会从
-  ~16.8 MB 增到 ~37.8 MB；不需要可自行缩小 `RD03V2_EXTRA_PACKAGES`。
-
-### 本地 feed（ksoftethervpn / vlmcsd 等）
-
-社区树本身没有这些包。构建容器会把仓库里的 `kouhj_src` 以只读方式挂到
-`/workspace/kouhj_src`，注入阶段在树的 `feeds.conf` 里加入：
-
-```
-src-link kouhj /workspace/kouhj_src
-```
-
-然后用 `scripts/feeds install` 安装并启用：
-
-- ksoftethervpn-base / -client / -server
-- vlmcsd、luci-app-vlmcsd
-- chnroutes、luci-app-chnroutes
-- config-script、dnspod-script、wireguard-script、smartdns-list-update
-
-注意：
-
-- `ksoftethervpn` 依赖 `kmod-tun`，而社区 `config/image-must-have.txt` 要求
-  基础镜像*不含* `kmod-tun`；注入阶段会删除这一条否定断言（其它 must/must-not
-  规则保持不变），否则 verify-v2 会报 `FAIL image has kmod-tun`。
-- `vlmcsd` 上游 GNUmakefile 把 `$(notdir $(CC))` 写进 `-D` 参数，ccache 前缀
-  （`ccache aarch64-...`）里的空格会导致 GCC 把第二个 token 当成源文件而失败；
-  `kouhj_src/vlmcsd/Makefile` 已改为用 `$(TARGET_CROSS)gcc` 编译。
-- 默认镜像约 42.7 MB / 357 个包（含 python3、perl、ksoftethervpn 等）。
+- 镜像使用本地签名密钥；`ib/config.diff` 已关闭包签名检查，否则 IB 无法安装本地包。
+- SDK_PREBUILT 只组装镜像，不重新编译包；新增/更新包必须先跑社区完整构建并重新发布镜像。

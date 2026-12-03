@@ -28,6 +28,28 @@ if [ "x${TEST}" = "x1" ]; then
   exit 0
 fi
 
+if [ "x${SDK_PREBUILT:-0}" = "x1" ]; then
+  echo "::info::SDK_PREBUILT=1: skipping SDK compilation; packages come from ${OPENWRT_PACKAGES_URL}"
+
+  # The community manifest ships the full wpad variant (wpad-mbedtls), while
+  # the ImageBuilder's default package list still asks for wpad-basic-mbedtls;
+  # apk rejects installing both. Align the IB default with the manifest.
+  # The per-target default list lives in target/linux/<target>/Makefile
+  # (DEFAULT_PACKAGES); some targets also add it in include/target.mk.
+  for f in "${OPENWRT_IB_DIR}/include/target.mk" \
+           "${OPENWRT_IB_DIR}/target/linux/${CONFIG_TARGET_BOARD}/Makefile"; do
+    [ -f "${f}" ] || continue
+    if echo " ${OPENWRT_IB_PACKAGES:-} " | grep -q -w 'wpad-mbedtls'; then
+      sed -i 's/\bwpad-basic-mbedtls\b/wpad-mbedtls/g' "${f}"
+    fi
+    # The manifest carries plain dnsmasq; the IB default must not ask for
+    # dnsmasq-full, which is not published on the local package server.
+    if ! echo " ${OPENWRT_IB_PACKAGES:-} " | grep -q -w 'dnsmasq-full'; then
+      sed -i 's/\bdnsmasq-full\b/dnsmasq/g' "${f}"
+    fi
+  done
+else
+
 # Compile SDK first
 echo "::info::Compiling SDK"
 # Restore previously built dependency packages (libreadline, openssl, ...) so
@@ -82,6 +104,7 @@ fi
 
 # Remember the dependency packages that were built, for the next run.
 sdk_pkg_cache_save "${OPENWRT_SDK_DIR}" "${BUILD_TARGET}"
+fi
 
 
 # Compile IB

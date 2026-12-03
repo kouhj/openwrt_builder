@@ -41,6 +41,21 @@ if [ "x${TEST}" = "x1" ]; then
   exit 0
 fi
 
+# A prebuilt-SDK/IB build only needs the source tree as a scratch directory for
+# the profile files and patches; cloning upstream feeds is pure overhead.
+if [ "x${SDK_PREBUILT:-0}" = "x1" ]; then
+  mkdir -p "${OPENWRT_CUR_DIR}"
+  link_bin
+  exit 0
+fi
+
+# A local bare repository (file://) is usually owned by a different user than
+# the one building inside the container (root). Git refuses to read it as a
+# "dubious ownership" repository, so whitelist this exact path first.
+if [ "x${REPO_URL#file://}" != "x${REPO_URL}" ]; then
+  git config --global --add safe.directory "${REPO_URL#file://}" || true
+fi
+
 # The following will reset all non-building changes,
 # including some not managed by git, preseve timestamps
 # of unchanged files (even if their timestamp changed)

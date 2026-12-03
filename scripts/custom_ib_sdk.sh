@@ -29,6 +29,24 @@ fi
 
 [ "x${TEST}" != "x1" ] || exit 0
 
+if [ "x${SDK_PREBUILT:-0}" = "x1" ]; then
+  # ImageBuilder-only mode: there is no SDK tree, so the SDK keys and the SDK
+  # customization steps are skipped. Package signature checking must be turned
+  # off through user/current/ib/config*.diff in this mode, because the local
+  # build key is not part of the ImageBuilder.
+  if [ ! -f "${OPENWRT_IB_DIR_CUSTOMIZED_FILE}" ]; then
+    # Keep the ImageBuilder's own default packages (dnsmasq, not
+    # dnsmasq-full): the prebuilt package server only contains the packages
+    # that were compiled for this image, and dnsmasq-full is not among them.
+    apply_patches_for_ib
+    touch "${OPENWRT_IB_DIR_CUSTOMIZED_FILE}"
+  fi
+
+  CUSTOMIZE_STATUS='success'
+  persistent_env_set CUSTOMIZE_STATUS
+  exit 0
+fi
+
 if [ ! -f "${OPENWRT_IB_DIR_CUSTOMIZED_FILE}" ]; then
   # Add SDK build keys to IB rootfs key directories (apk and opkg)
   add_sdk_keys_to_ib

@@ -19,6 +19,12 @@ fi
 
 [ "x${TEST}" != "x1" ] || exit 0
 
+# The ImageBuilder installs prebuilt packages from the local package server;
+# the source tree feeds are never compiled, so updating them is wasted work.
+if [ "x${SDK_PREBUILT:-0}" = "x1" ]; then
+  exit 0
+fi
+
 echo "Updating and installing feeds ..."
 generate_source_feeds_conf
 

@@ -139,7 +139,12 @@ prepare_target() {
                            CONFIG_TARGET_BOARD CONFIG_TARGET_SUBTARGET CONFIG_TARGET_ARCH_PACKAGES \
                            PRE_BUILT_PACKAGES_SITE_URL  )
   OPT_UPLOAD_CONFIG='1'
-  SETTING_VARS=( "${NECESSARY_SETTING_VARS[@]}" OPT_UPLOAD_CONFIG )
+  SDK_PREBUILT="${SDK_PREBUILT:-0}"
+  # Use only the ImageBuilder manifest as the package list (ignore the shared
+  # user/default package additions). Useful for the IB-only local-mirror builds,
+  # where the manifest already lists exactly the packages that were compiled.
+  IB_MANIFEST_ONLY="${IB_MANIFEST_ONLY:-0}"
+  SETTING_VARS=( "${NECESSARY_SETTING_VARS[@]}" OPT_UPLOAD_CONFIG SDK_PREBUILT IB_MANIFEST_ONLY )
   [ ! -f "${HOST_WORK_DIR}/user/${BUILD_TARGET}/settings.ini" ] || _source_vars "${HOST_WORK_DIR}/user/${BUILD_TARGET}/settings.ini" "${SETTING_VARS[@]}"
   _source_vars "${HOST_WORK_DIR}/user/${BUILD_TARGET}/settings.ini" "${SETTING_VARS[@]}"
   setting_missing_vars="$(_check_missing_vars "${NECESSARY_SETTING_VARS[@]}")"

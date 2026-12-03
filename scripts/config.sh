@@ -61,7 +61,17 @@ CONFIG_CHANGED=0
 
 # Require the real generated .config as well: the marker can be stale after the
 # cached SDK/IB directory was cleaned or re-extracted.
-if [ "${CONFIG_CHANGED}" = "1" ] || [ ! -f "${OPENWRT_SDK_DIR_CONFIGURED_FILE}" ] || [ ! -f "${OPENWRT_SDK_DIR}/.config" ]; then
+if [ "x${SDK_PREBUILT:-0}" = "x1" ]; then
+  # No SDK is downloaded or compiled in this mode: the ImageBuilder installs
+  # packages from the package server. Keep a minimal .config so the derived
+  # variables (CONFIG_ARCH, CONFIG_TARGET_SUFFIX, ...) can still be resolved.
+  mkdir -p "${OPENWRT_SDK_DIR}"
+  if [ ! -f "${OPENWRT_SDK_DIR}/.config" ]; then
+    cp -a "${OPENWRT_IB_DIR}/.config.orig" "${OPENWRT_SDK_DIR}/.config"
+  fi
+  touch "${OPENWRT_SDK_DIR_CONFIGURED_FILE}"
+  echo "${CONFIG_FP}" > "${CONFIG_FP_FILE}"
+elif [ "${CONFIG_CHANGED}" = "1" ] || [ ! -f "${OPENWRT_SDK_DIR_CONFIGURED_FILE}" ] || [ ! -f "${OPENWRT_SDK_DIR}/.config" ]; then
   generate_openwrt_sdk_config
   openwrt_sdk_install_ksoftethervpn
   openwrt_sdk_install_oaf
@@ -75,7 +85,7 @@ fi
 
 # Optional ccache: rebuilds after a build_dir clean are much faster. The builder
 # image does not ship ccache, install it once per container.
-if [ "x${ENABLE_CCACHE:-0}" = "x1" ] && [ -f "${OPENWRT_SDK_DIR}/.config" ]; then
+if [ "x${ENABLE_CCACHE:-0}" = "x1" ] && [ "x${SDK_PREBUILT:-0}" != "x1" ] && [ -f "${OPENWRT_SDK_DIR}/.config" ]; then
   if ! command -v ccache >/dev/null 2>&1; then
     apt-get -qq update >/dev/null 2>&1 || true
     DEBIAN_FRONTEND=noninteractive apt-get -qq install -y ccache >/dev/null 2>&1 || true
@@ -102,6 +112,15 @@ if [ "${CONFIG_CHANGED}" = "1" ] || [ ! -f "${OPENWRT_IB_DIR_CONFIGURED_FILE}" ]
   touch "${OPENWRT_IB_DIR_CONFIGURED_FILE}"
 fi
 
+# Update IB/repositories (apk) before asking the IB for its package list:
+# `make package_list` runs apk against these repositories, so they must point at
+# the prebuilt package server (or the local SDK package directories) first.
+if [ "x${SDK_PREBUILT:-0}" = "x1" ]; then
+  update_ib_repositories_conf_from_mirror
+else
+  update_ib_repositories_conf
+fi
+
 # The IB build inputs below are derived from the IB package list/profile files
 # and are required by every compile run. Resolve them on each run: with a cached
 # IB directory the config block above is skipped, and relying on variables left
@@ -113,9 +132,6 @@ fi
 )
 get_profiles_for_ib
 get_disabled_services_for_ib
-
-# Update IB/repositories (apk) from SDK package output directories
-update_ib_repositories_conf
 
 OPENWRT_IB_ROOTFS_DIR="${OPENWRT_IB_DIR}/build_dir/target-${CONFIG_TARGET_ARCH_PACKAGES}_${CONFIG_TARGET_SUFFIX}/root-${CONFIG_TARGET_BOARD}"
 persistent_env_set OPENWRT_IB_ROOTFS_DIR

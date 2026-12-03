@@ -159,23 +159,31 @@ ensure_local_cached_ib_sdk_env() {
   # the target architecture (only the package set differs), so share them
   # between all targets of the same OpenWrt version instead of downloading a
   # copy per target.
-  local shared_dl_base="${BUILDER_WORK_DIR}/kbuilder/_download"
-  MY_DOWNLOAD_DIR="${shared_dl_base}/${REPO_VERSION:-unknown}"
-  KOUHJ_SRC_DIR="${BUILDER_WORK_DIR}/kouhj_src"
-  # This function runs on the host, where the container path /home/builder maps
-  # to the workspace root; use host-visible paths for the local file operations.
-  local shared_dl_base_host="${HOST_KBUILDER_DIR}/_download"
-  local shared_dl_host="${shared_dl_base_host}/${REPO_VERSION:-unknown}"
   local arch_base_host="${HOST_KBUILDER_DIR}/${BUILD_TARGET}"
-  mkdir -p "${shared_dl_host}"
-  if [ -d "${arch_base_host}/download" ]; then
-    for part in sdk ib pkgs dl; do
-      if [ -d "${arch_base_host}/download/${part}" ]; then
-        mkdir -p "${shared_dl_host}/${part}"
-        cp -an "${arch_base_host}/download/${part}/." "${shared_dl_host}/${part}/" 2>/dev/null || true
-      fi
-    done
+  if [ "x${SDK_PREBUILT:-0}" = "x1" ]; then
+    # The ImageBuilder-only flow downloads the manifest/IB with
+    # update_ib_sdk.sh into <arch base>/download and config.sh reads the
+    # manifest from there. Do not move to the shared directory here.
+    MY_DOWNLOAD_DIR="${BUILDER_ARCH_BASE_DIR}/download"
+  else
+    local shared_dl_base="${BUILDER_WORK_DIR}/kbuilder/_download"
+    MY_DOWNLOAD_DIR="${shared_dl_base}/${REPO_VERSION:-unknown}"
+    # This function runs on the host, where the container path /home/builder
+    # maps to the workspace root; use host-visible paths for the local file
+    # operations.
+    local shared_dl_base_host="${HOST_KBUILDER_DIR}/_download"
+    local shared_dl_host="${shared_dl_base_host}/${REPO_VERSION:-unknown}"
+    mkdir -p "${shared_dl_host}"
+    if [ -d "${arch_base_host}/download" ]; then
+      for part in sdk ib pkgs dl; do
+        if [ -d "${arch_base_host}/download/${part}" ]; then
+          mkdir -p "${shared_dl_host}/${part}"
+          cp -an "${arch_base_host}/download/${part}/." "${shared_dl_host}/${part}/" 2>/dev/null || true
+        fi
+      done
+    fi
   fi
+  KOUHJ_SRC_DIR="${BUILDER_WORK_DIR}/kouhj_src"
 
   OPENWRT_CUR_DIR_CUSTOMIZED_FILE="${OPENWRT_CUR_DIR}/.customized"
   OPENWRT_CUR_DIR_CONFIGURED_FILE="${OPENWRT_CUR_DIR}/.configured"
