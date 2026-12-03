@@ -1,4 +1,4 @@
-local GID=$(id -g)
+GID=$(id -g)
 cat > $1/tmp/install.sh <<- EOF
 	#!/bin/sh +x
 	# The lab proxy re-signs TLS connections, so pip's default certificate
