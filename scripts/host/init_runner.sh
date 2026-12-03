@@ -144,7 +144,10 @@ prepare_target() {
   # user/default package additions). Useful for the IB-only local-mirror builds,
   # where the manifest already lists exactly the packages that were compiled.
   IB_MANIFEST_ONLY="${IB_MANIFEST_ONLY:-0}"
-  SETTING_VARS=( "${NECESSARY_SETTING_VARS[@]}" OPT_UPLOAD_CONFIG SDK_PREBUILT IB_MANIFEST_ONLY )
+  # Space separated packages appended to the ImageBuilder package list (they
+  # must already exist in the package mirror).
+  IB_EXTRA_PACKAGES="${IB_EXTRA_PACKAGES:-}"
+  SETTING_VARS=( "${NECESSARY_SETTING_VARS[@]}" OPT_UPLOAD_CONFIG SDK_PREBUILT IB_MANIFEST_ONLY IB_EXTRA_PACKAGES )
   [ ! -f "${HOST_WORK_DIR}/user/${BUILD_TARGET}/settings.ini" ] || _source_vars "${HOST_WORK_DIR}/user/${BUILD_TARGET}/settings.ini" "${SETTING_VARS[@]}"
   _source_vars "${HOST_WORK_DIR}/user/${BUILD_TARGET}/settings.ini" "${SETTING_VARS[@]}"
   setting_missing_vars="$(_check_missing_vars "${NECESSARY_SETTING_VARS[@]}")"

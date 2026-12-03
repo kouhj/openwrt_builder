@@ -477,6 +477,13 @@ get_packages_for_ib() {
 		OPENWRT_IB_PACKAGES=$(add_word_to_string "$OPENWRT_IB_PACKAGES" iw-full)
 	fi
 
+	# Explicit additional packages requested by the target settings. They must
+	# already be present in the package mirror (IB_MANIFEST_ONLY builds start
+	# from the manifest package list only).
+	if [ -n "${IB_EXTRA_PACKAGES:-}" ]; then
+		OPENWRT_IB_PACKAGES="${OPENWRT_IB_PACKAGES} ${IB_EXTRA_PACKAGES}"
+	fi
+
 	# The manifest and the profile package list may both contain the same
 	# package (e.g. wpad-mbedtls), and the IB appends its own default packages.
 	# Deduplicate so apk does not see conflicting wpad variants.

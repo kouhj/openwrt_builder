@@ -78,6 +78,11 @@ MIRROR_SRC_TREE=... MIRROR_ROOT=/mnt/vfs/openwrt MIRROR_RELEASE=r0-xxxxxxx \
 target `packages/`，以及 `bin/packages/aarch64_cortex-a53` 下的各 feed（没有
 `packages.adb` 的空 feed 会跳过），并重新生成 `sha256sums`。
 
+镜像内容的来源是社区树按“默认配置 + 明确追加的包”构建的结果：`RD03V2_EXTRA_PACKAGES`
+里的软件包在社区构建时已经编译进 `bin/packages` 和 manifest，因此发布后的本地仓库既
+是镜像的来源，也是 `opkg`/`apk` 的安装源。需要扩充仓库时，在社区树 `.config` 里启用
+更多包、重新完整构建，再执行上面的发布脚本即可。
+
 ## settings.ini 关键项
 
 `user/ax3000t/settings.ini`：
@@ -92,11 +97,22 @@ CONFIG_TARGET_ARCH_PACKAGES="aarch64_cortex-a53"
 PRE_BUILT_PACKAGES_SITE_URL="http://172.16.20.206:8080/ax3000t"
 SDK_PREBUILT="1"                          # 跳过 SDK 编译，只下载/使用 IB
 IB_MANIFEST_ONLY="1"                      # 包列表以官方 manifest 为准
+IB_EXTRA_PACKAGES=""                      # 在 manifest 基础上显式追加的包
 ```
 
-`IB_MANIFEST_ONLY=1` 时 `ib/packages.ssv` 不再参与列表，镜像内容完全由社区 manifest
+`IB_MANIFEST_ONLY=1` 时 `ib/packages.ssv` 不再参与列表，基础包列表完全由社区 manifest
 决定（当前 357 个包，含 ksoftethervpn、vlmcsd、smartdns、pbr 等）。这也是 SDK_PREBUILT
 模式能保证“镜像 == 社区构建产物”的原因。
+
+需要额外安装某个已发布的包时，把它写进 `IB_EXTRA_PACKAGES`（空格分隔），例如：
+
+```sh
+IB_EXTRA_PACKAGES="kmod-fs-exfat tcpdump"
+```
+
+这些包必须已经存在于本地镜像的包仓库中（target `packages/` 或
+`packages/<arch>/<feed>/`），否则 IB 会报 `unable to select packages`。若镜像里没有，
+需要先在社区树里启用该包、重新完整构建并发布。
 
 `user/ax3000t/ib/profile.ssv` = `xiaomi_mi-router-ax3000t-v2`；`ib/config.diff` 关闭
 `CONFIG_SIGNATURE_CHECK`（本地包签名密钥不在 IB 内）。
