@@ -4,12 +4,12 @@
 export IPKG_INSTROOT=$1
 
 # Skip byobu on console
-pushd "${${IPKG_INSTROOT}}"
-if ! grep -q JAMES etc/init.d/byobu-launcher-install; then
+pushd "${IPKG_INSTROOT}"
+if [ -f etc/init.d/byobu-launcher-install ] && ! grep -q JAMES etc/init.d/byobu-launcher-install; then
     TMPFILE="/tmp/byobu.patch"
 	cat > $TMPFILE  << 'EOF'
---- byobu-launcher-install
-+++ byobu-launcher-install
+--- a/etc/init.d/byobu-launcher-install
++++ b/etc/init.d/byobu-launcher-install
 @@ -44,7 +44,7 @@
 
  install_launcher() {
@@ -21,7 +21,7 @@ if ! grep -q JAMES etc/init.d/byobu-launcher-install; then
  install_launcher_fish() {
 EOF
 
-	patch -p1 < $TMPFILE
+	patch --batch --forward -p1 < $TMPFILE
 	rm -f $TMPFILE
 fi
 popd
