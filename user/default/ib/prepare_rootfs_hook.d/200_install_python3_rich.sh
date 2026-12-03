@@ -4,12 +4,21 @@ cat > $1/tmp/install.sh <<- EOF
 	# The lab proxy re-signs TLS connections, so pip's default certificate
 	# check fails against PyPI. Use the mirror configured by
 	# 210_change_pip3_source.sh (or explicit trusted hosts) instead.
-	/usr/bin/python3 -m pip install --index-url http://mirrors.aliyun.com/pypi/simple/ \
-		--trusted-host mirrors.aliyun.com --upgrade pip || true
-	pip3 install --index-url http://mirrors.aliyun.com/pypi/simple/ \
-		--trusted-host mirrors.aliyun.com textual || \
-	pip3 install --trusted-host pypi.org --trusted-host files.pythonhosted.org textual
-	#find /usr ! -user $UID | xargs chown $UID:$GID
+	#
+	# PYTHONUSERBASE=/usr makes "--user" install into the system
+	# site-packages (/usr/lib/python3.14/site-packages) and /usr/bin instead
+	# of /root/.local.  Installing with an explicit --user also avoids pip's
+	# "normal site-packages is not writeable" fallback warning that used to
+	# leave a second pip under /root/.local inside the image.
+	PYTHONUSERBASE=/usr /usr/bin/python3 -m pip install --user \
+		--no-warn-script-location --upgrade textual \
+		--index-url http://mirrors.aliyun.com/pypi/simple/ \
+		--trusted-host mirrors.aliyun.com || \
+	PYTHONUSERBASE=/usr /usr/bin/python3 -m pip install --user \
+		--no-warn-script-location --upgrade textual \
+		--trusted-host pypi.org --trusted-host files.pythonhosted.org
+	# Drop the pip download cache; it is not needed in the image.
+	rm -rf /root/.cache /root/.local
 	# /tmp/resolv.conf may exist and cannot be removed
 	rm -rf /tmp/* /tmp/.cache /dev/null || true
 EOF
@@ -27,4 +36,3 @@ else
 	echo "CONFIG_ARCH=$CONFIG_ARCH is not supported by qemu-user."
 	exit 1
 fi
-
