@@ -170,3 +170,16 @@ RD03V2_RESUME=1 RD03V2_TAG=DEV-... bash user/ax3000t/community-build.sh
 - 刷机请按社区仓库文档操作（`install.py` / RAM installer），不要和 MT7981 版镜像混用。
 - 镜像使用本地签名密钥；`ib/config.diff` 已关闭包签名检查，否则 IB 无法安装本地包。
 - SDK_PREBUILT 只组装镜像，不重新编译包；新增/更新包必须先跑社区完整构建并重新发布镜像。
+
+## 当前镜像状态（2026-12-03）
+
+- 本地镜像发布仓库：`/mnt/vfs/openwrt/ax3000t/releases/r0-6578bcd/`，HTTP 服务由
+  `scripts/local/local_pkg_server.sh` 管理（systemd `openwrt-local-pkg.service`，端口 8080）。
+- 包仓库已扩到默认配置 + 显式追加包：`bin/packages/aarch64_cortex-a53` 的
+  base/包集/luci/openappfilter/nss/kouhj/amneziawg 共约 600 个 apk，目标包 ~184 个。
+- `IB_EXTRA_PACKAGES` 当前预置 OpenAppFilter（`luci-app-oaf kmod-oaf appfilter`）以及
+  `luci-ssl px5g-mbedtls byobu procps-ng-{pkill,watch,ps,w} acme-acmesh-dnsapi
+  luci-app-acme strongswan-default strongswan-mod-{ctr,dhcp,kdf,openssl} xfrm
+  kmod-xfrm-interface kmod-nft-xfrm bird2 bird2c keepalived monit`，镜像共 466 个包。
+- 新增包需在社区树里启用后重新 `make world` + 重新发布；只改 `IB_EXTRA_PACKAGES`
+  只能安装镜像里已经存在的包。

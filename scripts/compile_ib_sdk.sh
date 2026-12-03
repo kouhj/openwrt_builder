@@ -31,6 +31,39 @@ fi
 if [ "x${SDK_PREBUILT:-0}" = "x1" ]; then
   echo "::info::SDK_PREBUILT=1: skipping SDK compilation; packages come from ${OPENWRT_PACKAGES_URL}"
 
+  # apk keeps downloaded repository indexes in the ImageBuilder dl cache and
+  # does not revalidate them on plain "apk add"; a mirror republish (new
+  # openappfilter feed, refreshed kmod index, ...) would otherwise be ignored
+  # and packages reported as "no such package".  Drop the cached indexes so
+  # the next image build downloads the current ones.
+  # The ImageBuilder cache-dir is DL_DIR=$(MY_DOWNLOAD_DIR)/ib, not the dl/
+  # shipped inside the tarball; refresh the one the image build actually uses.
+  IB_APK_CACHE="${MY_DOWNLOAD_DIR}/ib"
+  mkdir -p "${IB_APK_CACHE}"
+  rm -f "${IB_APK_CACHE}"/APKINDEX.* "${IB_APK_CACHE}"/*.adb 2>/dev/null
+  if [ -d "${OPENWRT_IB_DIR}/dl" ]; then
+    rm -f "${OPENWRT_IB_DIR}"/dl/APKINDEX.* "${OPENWRT_IB_DIR}"/dl/*.adb 2>/dev/null
+  fi
+  # "apk add" does not download repository indexes by itself; the ImageBuilder
+  # ships a prefilled dl/ cache, so refresh it explicitly from the local mirror.
+  APK_BIN="${OPENWRT_IB_DIR}/staging_dir/host/bin/apk"
+  if [ -x "${APK_BIN}" ]; then
+    APK_UPDATE_ROOT="${OPENWRT_IB_DIR}/dl/.apk-update-root"
+    rm -rf "${APK_UPDATE_ROOT}"
+    mkdir -p "${APK_UPDATE_ROOT}/lib/apk/db" "${APK_UPDATE_ROOT}/etc/apk"
+    touch "${APK_UPDATE_ROOT}"/lib/apk/db/{installed,lock,triggers,scripts.tar.gz}
+    echo "${CONFIG_TARGET_ARCH_PACKAGES}" > "${APK_UPDATE_ROOT}/etc/apk/arch"
+    : > "${APK_UPDATE_ROOT}/etc/apk/world"
+    "${APK_BIN}" \
+      --root "${APK_UPDATE_ROOT}" \
+      --keys-dir "${OPENWRT_IB_DIR}/keys" \
+      --repositories-file "${OPENWRT_IB_DIR}/repositories" \
+      --allow-untrusted --no-logfile --preserve-env \
+      --arch "${CONFIG_TARGET_ARCH_PACKAGES}" \
+      --cache-dir "${IB_APK_CACHE}" \
+      update || echo "::warning::apk update from the local mirror failed; using cached indexes"
+  fi
+
   # The community manifest ships the full wpad variant (wpad-mbedtls), while
   # the ImageBuilder's default package list still asks for wpad-basic-mbedtls;
   # apk rejects installing both. Align the IB default with the manifest.

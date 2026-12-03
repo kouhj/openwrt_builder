@@ -316,7 +316,7 @@ update_ib_repositories_conf_from_mirror() {
 	add_feed_to_repositories_conf mirror-target "${OPENWRT_DOWNLOAD_SITE_URL}/packages"
 
 	local feed url
-	for feed in base luci packages routing telephony video nss amneziawg kouhj; do
+	for feed in base luci packages routing telephony video nss amneziawg kouhj openappfilter; do
 		url="${OPENWRT_PACKAGES_URL}/${feed}"
 		# Feeds without any package built have no index; apk refuses to load
 		# such a repository, so only add feeds that the server actually has.
