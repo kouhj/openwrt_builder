@@ -479,6 +479,10 @@ bash scripts/local/build_parallel.sh -t ax6s,cr6609 -j 32          # split 32 ma
 bash scripts/local/build_parallel.sh -t ax3000t --from-step 09     # incremental
 bash scripts/local/build_all.sh -t ax6s,cr6609 --parallel          # alias
 ```
+- When started inside tmux/byobu-tmux, a `build-parallel` window opens automatically with one pane per target (auto-detected; `--split` forces it, `--no-split` disables it):
+  - 1 target: 1×1; 2: side by side; 3: one large left pane + two stacked right;
+  - 4: 2×2; 5: 2×2 on top and one full-width pane below; 6: 3×2 (three columns, two rows).
+  - Each pane tails that target's log and shows `=== <target> finished rc=<code> ===` at the end; close the window with `tmux kill-window -t build-parallel` when you are done reading.
 - Every target gets its own `user/`, `.local_env/`, `openwrt_firmware/` and `/tmp/builder`; the shared caches (`.cache/kbuilder`, `.cache/dl_cache`) and the source checkout are reused.
 - The runner containers are named `openwrt-runner-<target>` and are removed when the build finishes; per-target logs stay in `.cache/build-logs/<target>.log`.
 - Firmware is collected into `openwrt_firmware/<target>/` (instead of directly into `openwrt_firmware/`) to avoid collisions.

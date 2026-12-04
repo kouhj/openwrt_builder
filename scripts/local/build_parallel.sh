@@ -15,6 +15,14 @@
 #   bash scripts/local/build_parallel.sh -t ax6s,cr6609 -j 48
 #   bash scripts/local/build_parallel.sh -t ax6s,cr6609 --from-step 11
 #   bash scripts/local/build_parallel.sh -t ax3000t --clean-workspaces
+#   bash scripts/local/build_parallel.sh -t ax6s,cr6609 --split   # tmux grid
+#   bash scripts/local/build_parallel.sh -t ax6s,cr6609 --no-split
+#
+# When run inside tmux/byobu-tmux, the script also opens a "build-parallel"
+# window with one pane per target, so every log is visible at once:
+#   1 target: 1x1                     4 targets: 2x2
+#   2 targets: side by side            5 targets: 2x2 on top, 1 wide below
+#   3 targets: 1 left + 2 stacked      6 targets: 3x2
 #
 # Logs: .cache/build-logs/<target>.log
 # Firmware: openwrt_firmware/<target>/ (per-target directory)
@@ -36,9 +44,10 @@ REMOVE_BEFORE=0
 CLEAN_WORKSPACES=0
 DRY_RUN=0
 NO_LOGS=0
+SPLIT_MODE="auto"
 
 usage() {
-  sed -n '2,30p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  sed -n '2,28p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 while [ $# -gt 0 ]; do
@@ -50,6 +59,8 @@ while [ $# -gt 0 ]; do
     --remove-container-before) REMOVE_BEFORE=1; shift ;;
     --clean-workspaces) CLEAN_WORKSPACES=1; shift ;;
     --no-logs) NO_LOGS=1; shift ;;
+    --split) SPLIT_MODE=1; shift ;;
+    --no-split) SPLIT_MODE=0; shift ;;
     -n|--dry-run) DRY_RUN=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "unknown option: $1" >&2; usage >&2; exit 2 ;;
@@ -168,6 +179,117 @@ collect_firmware() {
   fi
 }
 
+# ---------------------------------------------------------------------------
+# Optional tmux/byobu split view: one pane per target.
+# Layout: 1=1x1, 2=side by side, 3=left big + right stacked, 4=2x2,
+#         5=2x2 above + 1 wide below, 6=3x2.
+# ---------------------------------------------------------------------------
+tmux_available() {
+  [ -n "${TMUX:-}" ] || return 1
+  command -v tmux >/dev/null 2>&1 || return 1
+  tmux display-message -p '#{session_id}' >/dev/null 2>&1
+}
+
+split_enabled() {
+  [ "${NO_LOGS}" = "1" ] && return 1
+  case "${SPLIT_MODE}" in
+    0) return 1 ;;
+    *) tmux_available ;;
+  esac
+}
+
+tmux_run() { command tmux "$@"; }
+
+# Session of the pane that started this script (needed because tmux commands
+# issued from a non-attached/detached session have no "current session").
+tmux_session_id() {
+  if [ -n "${TMUX_PANE:-}" ]; then
+    tmux_run display-message -p -t "${TMUX_PANE}" '#{session_id}' 2>/dev/null && return 0
+  fi
+  tmux_run display-message -p '#{session_id}' 2>/dev/null
+}
+
+# One pane: wait for the target log, then follow it forever.
+pane_command() {
+  local log="$1" inner
+  inner="while [ ! -f $(printf '%q' "${log}") ]; do sleep 0.2; done; exec tail -n +1 -F $(printf '%q' "${log}")"
+  printf 'bash -lc %q' "${inner}"
+}
+
+tmux_new_window() {
+  local sess old
+  sess="$(tmux_session_id)" || return 1
+  while IFS= read -r old; do
+    [ -n "${old}" ] && tmux_run kill-window -t "${old}" 2>/dev/null || true
+  done < <(tmux_run list-windows -t "${sess}" -F '#{window_id} #{window_name}' 2>/dev/null \
+             | awk '$2 == "build-parallel" { print $1 }')
+  tmux_run new-window -t "${sess}" -d -P -F '#{window_id}' -n "build-parallel" -c "${HOST_WORK_DIR}" "$1"
+}
+
+tmux_split() {  # first arg = pane to split, remaining args = split-window args
+  local target="$1"; shift
+  tmux_run split-window -d -P -F '#{pane_id}' -t "${target}" -c "${HOST_WORK_DIR}" "$@"
+}
+
+maybe_show_tmux() {
+  local -a names=("$@") panes=()
+  local win n i layout bottom right bl br pane0
+  local -a cols=() bottoms=()
+  n=${#names[@]}
+  [ "${n}" -ge 1 ] || return 0
+
+  win="$(tmux_new_window "$(pane_command "${logs[0]}")")" || {
+    echo "warning: tmux new-window failed; continuing in this pane" >&2
+    return 1
+  }
+  pane0="$(tmux_run list-panes -t "${win}" -F '#{pane_id}' 2>/dev/null | head -n1)"
+  [ -n "${pane0}" ] || {
+    echo "warning: tmux pane lookup failed; continuing in this pane" >&2
+    return 1
+  }
+
+  if [ "${n}" -eq 5 ]; then
+    bottom="$(tmux_split "${pane0}" -v -l 25% "$(pane_command "${logs[4]}")")"
+    right="$(tmux_split "${pane0}" -h "$(pane_command "${logs[1]}")")"
+    bl="$(tmux_split "${pane0}" -v "$(pane_command "${logs[2]}")")"
+    br="$(tmux_split "${right}" -v "$(pane_command "${logs[3]}")")"
+    panes=("${pane0}" "${right}" "${bl}" "${br}" "${bottom}")
+  elif [ "${n}" -eq 6 ]; then
+    # Three equal columns (top row), then split each column into two rows.
+    tmux_split "${pane0}" -h "$(pane_command "${logs[1]}")" >/dev/null || true
+    tmux_split "${pane0}" -h "$(pane_command "${logs[2]}")" >/dev/null || true
+    tmux_run select-layout -t "${win}" even-horizontal >/dev/null 2>&1 || true
+    mapfile -t cols < <(tmux_run list-panes -t "${win}" -F '#{pane_id}')
+    for i in 0 1 2; do
+      bottoms[$i]="$(tmux_split "${cols[$i]}" -v -l 50% "$(pane_command "${logs[$((i + 3))]}")")"
+    done
+    panes=("${cols[0]}" "${cols[1]}" "${cols[2]}" "${bottoms[0]}" "${bottoms[1]}" "${bottoms[2]}")
+  else
+    for ((i = 1; i < n; i++)); do
+      tmux_split "${win}" "$(pane_command "${logs[$i]}")" >/dev/null || true
+    done
+    case "${n}" in
+      2) layout="even-horizontal" ;;
+      3) layout="main-vertical" ;;
+      *) layout="tiled" ;;
+    esac
+    tmux_run select-layout -t "${win}" "${layout}" >/dev/null 2>&1 || true
+    if [ "${n}" -eq 3 ]; then
+      tmux_run resize-pane -t "${pane0}" -x 50% >/dev/null 2>&1 || true
+    fi
+    mapfile -t panes < <(tmux_run list-panes -t "${win}" -F '#{pane_id}')
+  fi
+
+  for i in "${!panes[@]}"; do
+    [ "${i}" -lt "${n}" ] || break
+    tmux_run select-pane -t "${panes[$i]}" -T "${names[$i]}" >/dev/null 2>&1 || true
+  done
+  tmux_run set-option -w -t "${win}" pane-border-status top >/dev/null 2>&1 || true
+  tmux_run set-option -w -t "${win}" pane-border-format ' #{pane_title} ' >/dev/null 2>&1 || true
+  tmux_run select-window -t "${win}" >/dev/null 2>&1 || true
+  echo "tmux    : window 'build-parallel' shows ${n} target(s); close it with: tmux kill-window -t build-parallel"
+}
+
 for target in "${target_list[@]}"; do
   if [ ! -d "${HOST_WORK_DIR}/user/${target}" ]; then
     echo "skip unknown target: ${target}" >&2
@@ -191,12 +313,21 @@ done
 [ "${DRY_RUN}" = "1" ] && exit 0
 [ ${#names[@]} -gt 0 ] || { echo "no build started" >&2; exit 2; }
 
+if split_enabled; then
+  maybe_show_tmux "${names[@]}" || true
+elif [ "${SPLIT_MODE}" = "1" ]; then
+  echo "warning: --split requested, but no tmux session was detected" >&2
+elif [ "${SPLIT_MODE}" = "auto" ] && [ -n "${STY:-}" ] && [ -z "${TMUX:-}" ]; then
+  echo "note: byobu-screen detected; the split view needs the tmux backend (byobu-tmux)" >&2
+fi
+
 status=0
 for i in "${!names[@]}"; do
   target="${names[$i]}"
   ws="${PARALLEL_ROOT}/${target}"
   echo "--- waiting for ${target}"
   rc="$(docker_do wait "${runners[$i]}" 2>/dev/null || echo 125)"
+  echo "=== ${target} finished rc=${rc} ===" >> "${logs[$i]}" 2>/dev/null || true
   if [ "${rc}" = "0" ]; then
     echo "PASS ${target}"
     collect_firmware "${target}" "${ws}"
