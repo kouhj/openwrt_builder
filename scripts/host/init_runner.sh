@@ -21,7 +21,7 @@ setup_envs() {
   # Do not change
   BUILDER_WORK_DIR="/home/builder"
   BUILDER_TMP_DIR="/tmp/builder"
-  HOST_TMP_DIR="/tmp/builder"
+  HOST_TMP_DIR="${HOST_TMP_DIR:-/tmp/builder}"
   HOST_DL_CACHE_DIR="${HOST_DL_CACHE_DIR:-${HOST_WORK_DIR}/dl_cache}"
   HOST_KBUILDER_DIR="${HOST_KBUILDER_DIR:-${HOST_WORK_DIR}/kbuilder}"
   BUILDER_BIN_DIR="${BUILDER_WORK_DIR}/openwrt_bin"

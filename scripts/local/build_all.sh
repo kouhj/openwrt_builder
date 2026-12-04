@@ -64,8 +64,9 @@ mkdir -p "${LOG_DIR}"
 echo "targets : ${target_list[*]}"
 if [ "${PARALLEL}" = "1" ]; then
   echo "jobs    : ${JOBS} per target ($((${#target_list[@]} * JOBS)) make jobs total, ${NPROC} cores)"
-  echo "WARNING : parallel mode shares user/current and .local_env between targets;"
-  echo "          it is only safe with per-target checkouts/worktrees."
+  echo "NOTE    : parallel mode delegates to build_parallel.sh, which runs each"
+  echo "          target in its own runner container with isolated user/, .local_env"
+  echo "          and openwrt_firmware; firmware lands in openwrt_firmware/<target>/."
 else
   echo "jobs    : ${JOBS} per target, run one target after another"
 fi
@@ -101,16 +102,16 @@ for target in "${target_list[@]}"; do
     fi
     continue
   fi
-  (
-    cd "${HOST_WORK_DIR}" || exit 1
-    COMPILE_THREADS="${JOBS}" \
-    SDK_PKG_CACHE_PUSH="${PUSH}" \
-      bash scripts/local/local_compile.sh "${args[@]}" > "${log}" 2>&1
-  ) &
-  pids+=("$!")
-  names+=("${target}")
-  logs+=("${log}")
+  echo "    parallel mode: handing this target to build_parallel.sh"
 done
+
+if [ "${PARALLEL}" = "1" ]; then
+  pargs=(-t "${TARGETS}" -j "${JOBS}")
+  [ -n "${FROM_STEP}" ] && pargs+=(--from-step "${FROM_STEP}")
+  [ "${PUSH}" = "1" ] && pargs+=(--cache-push)
+  [ "${DRY_RUN}" = "1" ] && pargs+=(-n)
+  exec bash "${SCRIPT_DIR}/build_parallel.sh" "${pargs[@]}"
+fi
 
 [ "${DRY_RUN}" = "1" ] && exit 0
 [ ${#pids[@]} -gt 0 ] || { echo "nothing to build" >&2; exit 2; }

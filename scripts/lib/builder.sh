@@ -585,6 +585,17 @@ housekeep_local_downloads() {
 
 # Download the specified file $1 from OpenWRT site and save as $2, without checking checksum before downloading
 download_openwrt_file() {
+	mkdir -p "${MY_DOWNLOAD_DIR}"
+	if command -v flock >/dev/null 2>&1; then
+		( flock 9
+		  _download_openwrt_file "$@"
+		) 9>"${MY_DOWNLOAD_DIR}/.download.lock"
+	else
+		_download_openwrt_file "$@"
+	fi
+}
+
+_download_openwrt_file() {
 	[ "${2:0:1}" == '/' ] && OUTFILE=$2 || OUTFILE="${MY_DOWNLOAD_DIR}/$2"
 	[ -z "$2" ] && OUTFILE="${MY_DOWNLOAD_DIR}/$1"
 	TMPFILE="/tmp/$(basename $OUTFILE)"

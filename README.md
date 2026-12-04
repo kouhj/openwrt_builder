@@ -472,6 +472,19 @@ bash scripts/local/local_compile.sh -t x64 --build-mode test
 bash scripts/local/local_compile_all.sh
 ```
 
+Parallel builds (each target in its own isolated runner container):
+```bash
+bash scripts/local/build_parallel.sh -t ax6s,cr6609,x64            # all at once
+bash scripts/local/build_parallel.sh -t ax6s,cr6609 -j 32          # split 32 make jobs
+bash scripts/local/build_parallel.sh -t ax3000t --from-step 09     # incremental
+bash scripts/local/build_all.sh -t ax6s,cr6609 --parallel          # alias
+```
+- Every target gets its own `user/`, `.local_env/`, `openwrt_firmware/` and `/tmp/builder`; the shared caches (`.cache/kbuilder`, `.cache/dl_cache`) and the source checkout are reused.
+- The runner containers are named `openwrt-runner-<target>` and are removed when the build finishes; per-target logs stay in `.cache/build-logs/<target>.log`.
+- Firmware is collected into `openwrt_firmware/<target>/` (instead of directly into `openwrt_firmware/`) to avoid collisions.
+- Workspaces live in `.cache/parallel/<target>/`; keep them between runs for incremental builds, or pass `--clean-workspaces` to reset.
+- `--cache-push` is safest in a sequential build; parallel pushes share one cache-repository worktree.
+
 Notes:
 - The local script skips registry login/push flow.
 - In normal mode, it calls `compile_ib_sdk.sh` directly.
