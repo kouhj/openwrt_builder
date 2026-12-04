@@ -226,6 +226,15 @@ tmux_new_window() {
   tmux_run new-window -t "${sess}" -d -P -F '#{window_id}' -n "build-parallel" -c "${HOST_WORK_DIR}" "$1"
 }
 
+# Keep byobu/tmux from renaming the window after the running command (tail),
+# which makes the window lose its "build-parallel" title.
+tmux_keep_window_title() {
+  local win="$1"
+  tmux_run set-option -w -t "${win}" automatic-rename off >/dev/null 2>&1 || true
+  tmux_run set-option -w -t "${win}" allow-rename off >/dev/null 2>&1 || true
+  tmux_run rename-window -t "${win}" "build-parallel" >/dev/null 2>&1 || true
+}
+
 tmux_split() {  # first arg = pane to split, remaining args = split-window args
   local target="$1"; shift
   tmux_run split-window -d -P -F '#{pane_id}' -t "${target}" -c "${HOST_WORK_DIR}" "$@"
@@ -242,6 +251,9 @@ maybe_show_tmux() {
     echo "warning: tmux new-window failed; continuing in this pane" >&2
     return 1
   }
+  tmux_keep_window_title "${win}"
+  tmux_run set-option -w -t "${win}" pane-border-status top >/dev/null 2>&1 || true
+  tmux_run set-option -w -t "${win}" pane-border-format ' #{pane_title} ' >/dev/null 2>&1 || true
   pane0="$(tmux_run list-panes -t "${win}" -F '#{pane_id}' 2>/dev/null | head -n1)"
   [ -n "${pane0}" ] || {
     echo "warning: tmux pane lookup failed; continuing in this pane" >&2
