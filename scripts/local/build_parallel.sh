@@ -317,10 +317,13 @@ tmux_split() {  # first arg = pane to split, remaining args = split-window args
   tmux_run split-window -d -P -F '#{pane_id}' -t "${target}" -c "${HOST_WORK_DIR}" "$@"
 }
 
+tmux_title() {  # first arg = pane id, second arg = target name
+  tmux_run select-pane -t "$1" -T "$2" >/dev/null 2>&1 || true
+}
+
 maybe_show_tmux() {
-  local -a names=("$@") panes=()
-  local win n i layout bottom right bl br pane0
-  local -a cols=() bottoms=()
+  local -a names=("$@")
+  local win n i layout bottom right bl br pane0 p c1 c2
   n=${#names[@]}
   [ "${n}" -ge 1 ] || return 0
 
@@ -336,26 +339,37 @@ maybe_show_tmux() {
     echo "warning: tmux pane lookup failed; continuing in this pane" >&2
     return 1
   }
+  # Label each pane as it is created. Selecting titles after the layout is
+  # unreliable: select-layout may reorder the panes and titles then land on the
+  # wrong target (e.g. the ax6s pane showing the x64 log).
+  tmux_title "${pane0}" "${names[0]}"
 
   if [ "${n}" -eq 5 ]; then
     bottom="$(tmux_split "${pane0}" -v -l 25% "$(pane_command "${logs[4]}")")"
     right="$(tmux_split "${pane0}" -h "$(pane_command "${logs[1]}")")"
     bl="$(tmux_split "${pane0}" -v "$(pane_command "${logs[2]}")")"
     br="$(tmux_split "${right}" -v "$(pane_command "${logs[3]}")")"
-    panes=("${pane0}" "${right}" "${bl}" "${br}" "${bottom}")
+    tmux_title "${right}" "${names[1]}"
+    tmux_title "${bl}" "${names[2]}"
+    tmux_title "${br}" "${names[3]}"
+    tmux_title "${bottom}" "${names[4]}"
   elif [ "${n}" -eq 6 ]; then
     # Three equal columns (top row), then split each column into two rows.
-    tmux_split "${pane0}" -h "$(pane_command "${logs[1]}")" >/dev/null || true
-    tmux_split "${pane0}" -h "$(pane_command "${logs[2]}")" >/dev/null || true
+    local -a cols=()
+    c2="$(tmux_split "${pane0}" -h "$(pane_command "${logs[2]}")")"
+    c1="$(tmux_split "${pane0}" -h "$(pane_command "${logs[1]}")")"
+    cols=("${pane0}" "${c1}" "${c2}")
+    tmux_title "${c1}" "${names[1]}"
+    tmux_title "${c2}" "${names[2]}"
     tmux_run select-layout -t "${win}" even-horizontal >/dev/null 2>&1 || true
-    mapfile -t cols < <(tmux_run list-panes -t "${win}" -F '#{pane_id}')
     for i in 0 1 2; do
-      bottoms[$i]="$(tmux_split "${cols[$i]}" -v -l 50% "$(pane_command "${logs[$((i + 3))]}")")"
+      p="$(tmux_split "${cols[$i]}" -v -l 50% "$(pane_command "${logs[$((i + 3))]}")")"
+      tmux_title "${p}" "${names[$((i + 3))]}"
     done
-    panes=("${cols[0]}" "${cols[1]}" "${cols[2]}" "${bottoms[0]}" "${bottoms[1]}" "${bottoms[2]}")
   else
     for ((i = 1; i < n; i++)); do
-      tmux_split "${win}" "$(pane_command "${logs[$i]}")" >/dev/null || true
+      p="$(tmux_split "${win}" "$(pane_command "${logs[$i]}")")" || continue
+      tmux_title "${p}" "${names[$i]}"
     done
     case "${n}" in
       2) layout="even-horizontal" ;;
@@ -366,15 +380,8 @@ maybe_show_tmux() {
     if [ "${n}" -eq 3 ]; then
       tmux_run resize-pane -t "${pane0}" -x 50% >/dev/null 2>&1 || true
     fi
-    mapfile -t panes < <(tmux_run list-panes -t "${win}" -F '#{pane_id}')
   fi
 
-  for i in "${!panes[@]}"; do
-    [ "${i}" -lt "${n}" ] || break
-    tmux_run select-pane -t "${panes[$i]}" -T "${names[$i]}" >/dev/null 2>&1 || true
-  done
-  tmux_run set-option -w -t "${win}" pane-border-status top >/dev/null 2>&1 || true
-  tmux_run set-option -w -t "${win}" pane-border-format ' #{pane_title} ' >/dev/null 2>&1 || true
   tmux_run select-window -t "${win}" >/dev/null 2>&1 || true
   echo "tmux    : window 'build-parallel' shows ${n} target(s); close it with: tmux kill-window -t build-parallel"
 }
