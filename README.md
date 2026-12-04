@@ -487,6 +487,11 @@ bash scripts/local/build_all.sh -t ax6s,cr6609 --parallel          # alias
 - The runner containers are named `openwrt-runner-<target>` and are removed when the build finishes; per-target logs stay in `.cache/build-logs/<target>.log`.
 - Firmware is collected into `openwrt_firmware/<target>/` (instead of directly into `openwrt_firmware/`) to avoid collisions.
 - Workspaces live in `.cache/parallel/<target>/`; keep them between runs for incremental builds, or pass `--clean-workspaces` to reset.
+- Build modes:
+  - default: keep the builder container and workspace state, rerun the pipeline from step 01 (fresh config, incremental compile);
+  - `--clean`: delete `openwrt-runner-<target>`, `openwrt-builder-<target>`, the workspace and the extracted `sdk/ib` trees, then rebuild from step 01. Downloaded SDK/IB tarballs, shared `.cache/kbuilder/_download`, `.cache/dl_cache` and the package cache are kept, so this is a clean build without re-downloading;
+  - `--resume`: keep the container and workspace and continue inside the existing `openwrt-builder-<target>`; uses `--from-step` if given, otherwise step 09 (reuses the existing source/config and recompiles incrementally). Falls back to step 01 when there is no resumable container.
+- Container layers: `openwrt-runner-<target>` is the per-target wrapper that isolates `user/current`, `.local_env` and `openwrt_firmware`, mounts the docker socket and runs `local_compile.sh`; `openwrt-builder-<target>` is created by the pipeline's step 06 inside that runner and is the actual OpenWrt build environment. The runner is removed after the build; the builder is kept for incremental builds (and removed by `--clean`).
 - `--cache-push` is safest in a sequential build; parallel pushes share one cache-repository worktree.
 
 Notes:

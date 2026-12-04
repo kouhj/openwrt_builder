@@ -15,8 +15,19 @@
 #   bash scripts/local/build_parallel.sh -t ax6s,cr6609 -j 48
 #   bash scripts/local/build_parallel.sh -t ax6s,cr6609 --from-step 11
 #   bash scripts/local/build_parallel.sh -t ax3000t --clean-workspaces
+#   bash scripts/local/build_parallel.sh -t ax6s,cr6609 --clean    # full clean rebuild
+#   bash scripts/local/build_parallel.sh -t ax6s,cr6609 --resume   # continue in the existing container
 #   bash scripts/local/build_parallel.sh -t ax6s,cr6609 --split   # tmux grid
 #   bash scripts/local/build_parallel.sh -t ax6s,cr6609 --no-split
+#
+# Build modes:
+#   (default)  keep the builder container and workspace state, restart the
+#              pipeline at step 01 (fresh config, incremental compile)
+#   --clean    delete the runner/builder containers, the per-target workspace
+#              and the extracted SDK/IB trees, then rebuild from step 01
+#              (downloaded SDK/IB/packages are kept)
+#   --resume   keep everything and continue inside the existing builder
+#              container; uses --from-step when given, otherwise step 09
 #
 # When run inside tmux/byobu-tmux, the script also opens a "build-parallel"
 # window with one pane per target, so every log is visible at once:
@@ -42,12 +53,14 @@ FROM_STEP=""
 PUSH=0
 REMOVE_BEFORE=0
 CLEAN_WORKSPACES=0
+CLEAN_BUILD=0
+RESUME=0
 DRY_RUN=0
 NO_LOGS=0
 SPLIT_MODE="auto"
 
 usage() {
-  sed -n '2,28p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  sed -n '2,38p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 while [ $# -gt 0 ]; do
@@ -58,6 +71,8 @@ while [ $# -gt 0 ]; do
     --cache-push) PUSH=1; shift ;;
     --remove-container-before) REMOVE_BEFORE=1; shift ;;
     --clean-workspaces) CLEAN_WORKSPACES=1; shift ;;
+    --clean|--clean-build) CLEAN_BUILD=1; shift ;;
+    --resume|--continue) RESUME=1; shift ;;
     --no-logs) NO_LOGS=1; shift ;;
     --split) SPLIT_MODE=1; shift ;;
     --no-split) SPLIT_MODE=0; shift ;;
@@ -66,6 +81,19 @@ while [ $# -gt 0 ]; do
     *) echo "unknown option: $1" >&2; usage >&2; exit 2 ;;
   esac
 done
+
+if [ "${CLEAN_BUILD}" = "1" ] && [ "${RESUME}" = "1" ]; then
+  echo "--clean and --resume are mutually exclusive" >&2
+  exit 2
+fi
+if [ "${RESUME}" = "1" ] && [ "${REMOVE_BEFORE}" = "1" ]; then
+  echo "--resume cannot be combined with --remove-container-before" >&2
+  exit 2
+fi
+if [ "${CLEAN_BUILD}" = "1" ] && [ -n "${FROM_STEP}" ]; then
+  echo "note: --clean always starts from step 01; ignoring --from-step ${FROM_STEP}" >&2
+  FROM_STEP=""
+fi
 
 if [ -z "${TARGETS}" ]; then
   TARGETS="$(cd "${HOST_WORK_DIR}/user" && find . -maxdepth 1 -mindepth 1 -type d -printf '%f\n' \
@@ -117,6 +145,55 @@ trap cleanup EXIT INT TERM
 
 declare -a names=() statuses=() logs=() runners=()
 
+remove_path() {
+  local path="$1"
+  [ -e "${path}" ] || [ -L "${path}" ] || return 0
+  rm -rf "${path}" 2>/dev/null && return 0
+  sudo -n rm -rf "${path}" 2>/dev/null || {
+    echo "warning: could not remove ${path}" >&2
+    return 1
+  }
+}
+
+builder_container() { echo "openwrt-builder-$1"; }
+
+builder_running() {
+  local name
+  name="$(builder_container "$1")"
+  docker_do inspect -f '{{.State.Running}}' "${name}" 2>/dev/null | grep -qx true
+}
+
+# --prepare_workspace_resume keeps the existing user/current, .local_env and
+# openwrt_bin in the workspace; only the scripts are refreshed from the repo.
+prepare_workspace_resume() {
+  local target="$1" ws="$2"
+  local repo="${ws}/repo"
+  mkdir -p "${repo}" "${repo}/.local_env" "${repo}/openwrt_bin" "${repo}/tmp"
+  mkdir -p "${repo}/kouhj_src"
+  rsync -a --delete "${HOST_WORK_DIR}/scripts/" "${repo}/scripts/"
+  if [ ! -d "${repo}/user" ]; then
+    rsync -a --delete "${HOST_WORK_DIR}/user/" "${repo}/user/"
+    rm -rf "${repo}/user/current"
+  fi
+  if [ -d "${HOST_WORK_DIR}/kouhj_src/.git" ] && [ ! -d "${repo}/kouhj_src/.git" ]; then
+    rsync -a --delete "${HOST_WORK_DIR}/kouhj_src/" "${repo}/kouhj_src/"
+  fi
+  chmod 777 "${repo}/tmp" 2>/dev/null || true
+  ln -sfn "${CACHE_DIR}" "${repo}/.cache"
+}
+
+# --clean: remove the target's runner/builder containers, workspace and the
+# extracted SDK/IB trees; download tarballs and shared caches are kept.
+clean_target_state() {
+  local target="$1" ws="$2" kdir
+  docker_do rm -f "${RUNNER_PREFIX}${target}" "$(builder_container "${target}")" >/dev/null 2>&1 || true
+  remove_path "${ws}" || true
+  kdir="${CACHE_DIR}/kbuilder/${target}"
+  remove_path "${kdir}/sdk" || true
+  remove_path "${kdir}/ib" || true
+  echo "clean   : removed containers, workspace and extracted SDK/IB for ${target}"
+}
+
 prepare_workspace() {
   local target="$1" ws="$2"
   local repo="${ws}/repo"
@@ -142,11 +219,11 @@ prepare_workspace() {
 }
 
 start_runner() {
-  local target="$1" ws="$2" log="$3"
+  local target="$1" ws="$2" log="$3" step="${4:-}"
   local name="${RUNNER_PREFIX}${target}"
   local repo="${ws}/repo"
   local -a cmd=(bash scripts/local/local_compile.sh -t "${target}")
-  [ -n "${FROM_STEP}" ] && cmd+=(--from-step "${FROM_STEP}")
+  [ -n "${step}" ] && cmd+=(--from-step "${step}")
   [ "${REMOVE_BEFORE}" = "1" ] && cmd+=(--remove-container-before)
 
   docker_do rm -f "${name}" >/dev/null 2>&1 || true
@@ -310,13 +387,32 @@ for target in "${target_list[@]}"; do
   ws="${PARALLEL_ROOT}/${target}"
   log="${LOG_DIR}/${target}.log"
   echo "=== ${target} -> ${log}"
+  step="${FROM_STEP}"
+  if [ "${CLEAN_BUILD}" = "1" ]; then
+    step="01"
+  elif [ "${RESUME}" = "1" ]; then
+    if [ -f "${ws}/repo/.local_env/_persistent_vars.sh" ] && builder_running "${target}"; then
+      [ -z "${step}" ] && step="09"
+      echo "resume  : continuing in existing $(builder_container "${target}") from step ${step}"
+    else
+      echo "warning: no resumable builder state for ${target}; starting from step 01" >&2
+      step="01"
+    fi
+  fi
   if [ "${DRY_RUN}" = "1" ]; then
-    echo "    (dry run) workspace ${ws}"
-    echo "    (dry run) runner ${RUNNER_PREFIX}${target} runs: bash scripts/local/local_compile.sh -t ${target} ${FROM_STEP:+--from-step ${FROM_STEP}}"
+    echo "    (dry run) mode $([ "${CLEAN_BUILD}" = 1 ] && echo clean || { [ "${RESUME}" = 1 ] && echo resume || echo normal; }) step ${step:-01} workspace ${ws}"
+    echo "    (dry run) runner ${RUNNER_PREFIX}${target} runs: bash scripts/local/local_compile.sh -t ${target} ${step:+--from-step ${step}}"
     continue
   fi
-  prepare_workspace "${target}" "${ws}" || { echo "workspace prep failed: ${target}" >&2; continue; }
-  start_runner "${target}" "${ws}" "${log}" || continue
+  if [ "${CLEAN_BUILD}" = "1" ]; then
+    clean_target_state "${target}" "${ws}"
+    prepare_workspace "${target}" "${ws}" || { echo "workspace prep failed: ${target}" >&2; continue; }
+  elif [ "${RESUME}" = "1" ] && [ "${step}" = "09" ]; then
+    prepare_workspace_resume "${target}" "${ws}" || { echo "workspace prep failed: ${target}" >&2; continue; }
+  else
+    prepare_workspace "${target}" "${ws}" || { echo "workspace prep failed: ${target}" >&2; continue; }
+  fi
+  start_runner "${target}" "${ws}" "${log}" "${step}" || continue
   names+=("${target}")
   runners+=("${RUNNER_PREFIX}${target}")
   logs+=("${log}")
