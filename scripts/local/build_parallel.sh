@@ -175,15 +175,22 @@ prepare_workspace_resume() {
   local repo="${ws}/repo"
   mkdir -p "${repo}" "${repo}/.local_env" "${repo}/openwrt_bin" "${repo}/tmp"
   mkdir -p "${repo}/kouhj_src"
-  rsync -a --delete "${HOST_WORK_DIR}/scripts/" "${repo}/scripts/"
+  # Files written by the inner runner container are root-owned, so the host
+  # user cannot refresh or delete them directly. Use sudo -n rsync when the
+  # workspace is not writable (the normal case on a resumed build).
+  local rsync_cmd=(rsync)
+  if [ "$(id -u)" != "0" ] && sudo -n true >/dev/null 2>&1; then
+    rsync_cmd=(sudo -n rsync)
+  fi
+  "${rsync_cmd[@]}" -a --delete "${HOST_WORK_DIR}/scripts/" "${repo}/scripts/"
   if [ ! -d "${repo}/user" ]; then
-    rsync -a --delete "${HOST_WORK_DIR}/user/" "${repo}/user/"
-    rm -rf "${repo}/user/current"
+    "${rsync_cmd[@]}" -a --delete "${HOST_WORK_DIR}/user/" "${repo}/user/"
+    remove_path "${repo}/user/current" || true
   fi
   if [ -d "${HOST_WORK_DIR}/kouhj_src/.git" ] && [ ! -d "${repo}/kouhj_src/.git" ]; then
-    rsync -a --delete "${HOST_WORK_DIR}/kouhj_src/" "${repo}/kouhj_src/"
+    "${rsync_cmd[@]}" -a --delete "${HOST_WORK_DIR}/kouhj_src/" "${repo}/kouhj_src/"
   fi
-  chmod 777 "${repo}/tmp" 2>/dev/null || true
+  chmod 777 "${repo}/tmp" 2>/dev/null || sudo -n chmod 777 "${repo}/tmp" 2>/dev/null || true
   ln -sfn "${CACHE_DIR}" "${repo}/.cache"
 }
 
@@ -203,20 +210,26 @@ prepare_workspace() {
   local target="$1" ws="$2"
   local repo="${ws}/repo"
   if [ "${CLEAN_WORKSPACES}" = "1" ]; then
-    rm -rf "${ws}"
+    remove_path "${ws}" || true
   fi
   mkdir -p "${repo}"
   # The runner executes the real scripts from a per-target copy so that
   # HOST_WORK_DIR resolves to the workspace, and every path handed to the
   # inner build container is a host path inside this workspace.
-  rsync -a --delete "${HOST_WORK_DIR}/scripts/" "${repo}/scripts/"
-  rsync -a --delete "${HOST_WORK_DIR}/user/" "${repo}/user/"
-  rm -rf "${repo}/user/current"
+  # A reused workspace may contain root-owned files from a previous runner
+  # container, so sync with sudo -n rsync when it is available.
+  local rsync_cmd=(rsync)
+  if [ "$(id -u)" != "0" ] && sudo -n true >/dev/null 2>&1; then
+    rsync_cmd=(sudo -n rsync)
+  fi
+  "${rsync_cmd[@]}" -a --delete "${HOST_WORK_DIR}/scripts/" "${repo}/scripts/"
+  "${rsync_cmd[@]}" -a --delete "${HOST_WORK_DIR}/user/" "${repo}/user/"
+  remove_path "${repo}/user/current" || true
   mkdir -p "${repo}/kouhj_src" "${repo}/.local_env" \
            "${repo}/openwrt_firmware" "${repo}/openwrt_bin" "${repo}/tmp"
-  chmod 777 "${repo}/tmp"
+  chmod 777 "${repo}/tmp" 2>/dev/null || sudo -n chmod 777 "${repo}/tmp" 2>/dev/null || true
   if [ -d "${HOST_WORK_DIR}/kouhj_src/.git" ]; then
-    rsync -a --delete "${HOST_WORK_DIR}/kouhj_src/" "${repo}/kouhj_src/"
+    "${rsync_cmd[@]}" -a --delete "${HOST_WORK_DIR}/kouhj_src/" "${repo}/kouhj_src/"
   fi
   # Shared caches: the symlink is absolute, so the host docker daemon
   # resolves .cache/kbuilder and .cache/dl_cache to the real cache dirs.
@@ -406,11 +419,13 @@ for target in "${target_list[@]}"; do
   log="${LOG_DIR}/${target}.log"
   echo "=== ${target} -> ${log}"
   step="${FROM_STEP}"
+  resumable=0
   if [ "${CLEAN_BUILD}" = "1" ]; then
     step="01"
   elif [ "${RESUME}" = "1" ]; then
     if [ -f "${ws}/repo/.local_env/_persistent_vars.sh" ] && builder_running "${target}"; then
       [ -z "${step}" ] && step="09"
+      resumable=1
       echo "resume  : continuing in existing $(builder_container "${target}") from step ${step}"
     else
       echo "warning: no resumable builder state for ${target}; starting from step 01" >&2
@@ -425,7 +440,9 @@ for target in "${target_list[@]}"; do
   if [ "${CLEAN_BUILD}" = "1" ]; then
     clean_target_state "${target}" "${ws}"
     prepare_workspace "${target}" "${ws}" || { echo "workspace prep failed: ${target}" >&2; continue; }
-  elif [ "${RESUME}" = "1" ] && [ "${step}" = "09" ]; then
+  elif [ "${resumable}" = "1" ]; then
+    # Any resumed step (also --from-step 11/14) must keep user/current,
+    # .local_env and the prepared SDK/IB state; only refresh scripts.
     prepare_workspace_resume "${target}" "${ws}" || { echo "workspace prep failed: ${target}" >&2; continue; }
   else
     prepare_workspace "${target}" "${ws}" || { echo "workspace prep failed: ${target}" >&2; continue; }
