@@ -156,8 +156,9 @@ kmod-${pkgdir}"
   if [ -f "${OPENWRT_SDK_DIR}/.config-regenerated" ]; then
     echo "::info::Fresh SDK configuration: building package/kernel/linux first"
     if ! compile "package/kernel/linux/compile"; then
-      echo "::warning::kernel package build failed; recent log:"
-      tail -60 "${OPENWRT_SDK_DIR}/logs/package/kernel/linux/compile.txt" 2>/dev/null || true
+      echo "::warning::kernel package build failed; sdk config: pkg=$(grep -c '^CONFIG_PACKAGE_.*=[my]$' "${OPENWRT_SDK_DIR}/.config" || true) kmod=$(grep -c '^CONFIG_PACKAGE_kmod-.*=[my]$' "${OPENWRT_SDK_DIR}/.config" || true) nf-conntrack-netlink=$(grep -c '^CONFIG_PACKAGE_kmod-nf-conntrack-netlink=' "${OPENWRT_SDK_DIR}/.config" || true)"
+      echo "::warning::rerunning kernel package with single-thread V=s to capture the error:"
+      ( cd "${OPENWRT_SDK_DIR}" && make -j1 V=s package/kernel/linux/compile 2>&1 | tail -120 ) || true
     fi
     rm -f "${OPENWRT_SDK_DIR}/.config-regenerated"
   fi
