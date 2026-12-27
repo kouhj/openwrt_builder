@@ -54,7 +54,11 @@ jobs:
         #  - test
         # ########### Add your target name below ###########
         # targets are located in the folder user/${TARGET_NAME}/
-        target: [x64, ax6s, ax3000t, cr6609]
+        # ax3000t (RD03v2) is built from a prebuilt local-LAN package mirror
+        # (PRE_BUILT_PACKAGES_SITE_URL=http://172.16.20.206:8080/ax3000t), which
+        # GitHub-hosted runners cannot reach. Build it locally with
+        # scripts/local/local_compile.sh; keep it out of the cloud CI matrix.
+        target: [x64, ax6s, cr6609]
         include:
           - mode: normal
             title: Build

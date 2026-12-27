@@ -164,6 +164,12 @@ RD03V2_RESUME=1 RD03V2_TAG=DEV-... bash user/ax3000t/community-build.sh
 
 缓存/工作目录：`.cache/rd03v2/{port,mirrors,dl-v2,ccache-v2,v2-tmp}`，删除后完全重来。
 
+## GitHub Actions
+
+`ax3000t` 使用本地局域网镜像（`PRE_BUILT_PACKAGES_SITE_URL=http://172.16.20.206:8080/ax3000t`）
+且源码为本地裸仓库，GitHub 托管的 runner 无法访问，因此`.github/workflows/build-openwrt.yml`
+的云端矩阵只构建`x64`、`ax6s`、`cr6609`；`ax3000t` 在本机用`scripts/local/local_compile.sh`构建。
+
 ## 注意
 
 - 产物是社区移植固件，不是官方 OpenWrt；内核版本、包仓库地址由社区移植版决定。
