@@ -268,6 +268,18 @@ openwrt_sdk_install_oaf() {
 	for pkg in luci-app-oaf luci-i18n-oaf-zh-cn kmod-oaf appfilter; do
 		config_option_select ${OPENWRT_SDK_DIR}/.config CONFIG_PACKAGE_${pkg} module
 	done
+	# The SDK only exposes base kernel modules as dependency-less Kconfig stubs
+	# in Config-build.in (package/kernel/linux is ignored by the SDK metadata
+	# scan). Newer OpenAppFilter/feed packages can pull the userspace conntrack
+	# package, which selects kmod-nf-conntrack-netlink, while the stub does not
+	# pull that module's kmod-nfnetlink dependency. Select it explicitly so the
+	# kernel module package builds all required .ko files.
+	config_option_select ${OPENWRT_SDK_DIR}/.config CONFIG_PACKAGE_kmod-nfnetlink yes
+	# The stub is a hidden bool (no prompt), so a value in .config is ignored by
+	# `make defconfig`. Flip its default to y in Config-build.in as well.
+	if [ -f "${OPENWRT_SDK_DIR}/Config-build.in" ]; then
+		sed -i -E "/^config PACKAGE_kmod-nfnetlink$/,/^config /{s/^([[:space:]]+)default n([[:space:]]*)$/\1default y\2/}" "${OPENWRT_SDK_DIR}/Config-build.in"
+	fi
 
 	make defconfig
 }
