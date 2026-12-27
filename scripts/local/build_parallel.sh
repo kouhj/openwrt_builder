@@ -171,10 +171,17 @@ builder_running() {
 # --prepare_workspace_resume keeps the existing user/current, .local_env and
 # openwrt_bin in the workspace; only the scripts are refreshed from the repo.
 prepare_workspace_resume() {
-  local target="$1" ws="$2"
+  local target="$1" ws="$2" step="${3:-}"
   local repo="${ws}/repo"
   mkdir -p "${repo}" "${repo}/.local_env" "${repo}/openwrt_bin" "${repo}/tmp"
   mkdir -p "${repo}/kouhj_src"
+  # Do not reuse firmware metadata from an earlier run: a new profiles.json /
+  # sha256sums would otherwise be renamed to the per-target suffix because the
+  # stale canonical files still exist, leaving an inconsistent checksum file.
+  # Keep the directory only when step 14 itself is being re-run.
+  if [ "${step}" != "14" ]; then
+    remove_path "${repo}/openwrt_firmware" || true
+  fi
   # Files written by the inner runner container are root-owned, so the host
   # user cannot refresh or delete them directly. Use sudo -n rsync when the
   # workspace is not writable (the normal case on a resumed build).
@@ -225,6 +232,7 @@ prepare_workspace() {
   "${rsync_cmd[@]}" -a --delete "${HOST_WORK_DIR}/scripts/" "${repo}/scripts/"
   "${rsync_cmd[@]}" -a --delete "${HOST_WORK_DIR}/user/" "${repo}/user/"
   remove_path "${repo}/user/current" || true
+  remove_path "${repo}/openwrt_firmware" || true
   mkdir -p "${repo}/kouhj_src" "${repo}/.local_env" \
            "${repo}/openwrt_firmware" "${repo}/openwrt_bin" "${repo}/tmp"
   chmod 777 "${repo}/tmp" 2>/dev/null || sudo -n chmod 777 "${repo}/tmp" 2>/dev/null || true
@@ -443,7 +451,7 @@ for target in "${target_list[@]}"; do
   elif [ "${resumable}" = "1" ]; then
     # Any resumed step (also --from-step 11/14) must keep user/current,
     # .local_env and the prepared SDK/IB state; only refresh scripts.
-    prepare_workspace_resume "${target}" "${ws}" || { echo "workspace prep failed: ${target}" >&2; continue; }
+    prepare_workspace_resume "${target}" "${ws}" "${step}" || { echo "workspace prep failed: ${target}" >&2; continue; }
   else
     prepare_workspace "${target}" "${ws}" || { echo "workspace prep failed: ${target}" >&2; continue; }
   fi
