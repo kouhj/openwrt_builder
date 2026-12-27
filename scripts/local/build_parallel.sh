@@ -108,6 +108,11 @@ JOBS_PER=$(( JOBS_TOTAL / ${#target_list[@]} ))
 [ "${JOBS_PER}" -lt 4 ] && JOBS_PER=4
 [ "${JOBS_PER}" -gt 64 ] && JOBS_PER=64
 
+# OpenWrt's download.pl does not lock .dl/.hash files, so targets built in
+# parallel must not share one writable download directory. A single target
+# may still reuse the cross-target download cache.
+SHARED_DOWNLOAD="${KBUILDER_SHARED_DOWNLOAD:-$([ ${#target_list[@]} -gt 1 ] && echo 0 || echo 1)}"
+
 mkdir -p "${LOG_DIR}" "${PARALLEL_ROOT}"
 
 # Docker wrapper: this script itself runs on the host, where docker may need sudo.
@@ -232,10 +237,16 @@ start_runner() {
     -e "HOST_TMP_DIR=${repo}/tmp"
     -e "COMPILE_THREADS=${JOBS_PER}"
     -e "SDK_PKG_CACHE_PUSH=${PUSH}"
+    -e "KBUILDER_SHARED_DOWNLOAD=${SHARED_DOWNLOAD}"
     -v "${HOST_WORK_DIR}:${HOST_WORK_DIR}"
     -v "/var/run/docker.sock:/var/run/docker.sock"
     -v "/usr/bin/docker:/usr/bin/docker:ro"
     "${RUNNER_IMAGE}" /bin/bash -lc "cd $(printf '%q' "${repo}") && $(printf '%q ' "${cmd[@]}")")
+  # Optional: disable restoring per-package caches (e.g. SDK_PKG_CACHE=0 for a
+  # clean rebuild across OpenWrt versions).
+  if [ -n "${SDK_PKG_CACHE:-}" ]; then
+    run+=(-e "SDK_PKG_CACHE=${SDK_PKG_CACHE}")
+  fi
 
   docker_do "${run[@]}" >"${ws}/.runner-id" 2>"${ws}/.runner-err" || {
     echo "failed to start runner for ${target}:" >&2

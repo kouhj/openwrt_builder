@@ -165,6 +165,13 @@ ensure_local_cached_ib_sdk_env() {
     # update_ib_sdk.sh into <arch base>/download and config.sh reads the
     # manifest from there. Do not move to the shared directory here.
     MY_DOWNLOAD_DIR="${BUILDER_ARCH_BASE_DIR}/download"
+  elif [ "x${KBUILDER_SHARED_DOWNLOAD:-1}" != "x1" ]; then
+    # OpenWrt's scripts/download.pl writes "$file.dl"/"$file.hash" next to the
+    # final file without any inter-process lock. Two targets downloading the
+    # same source tarball into one shared directory clobber each other's
+    # partial download, which shows up later as random package build failures.
+    # Parallel builds must therefore use the per-target download directory.
+    MY_DOWNLOAD_DIR="${BUILDER_ARCH_BASE_DIR}/download"
   else
     local shared_dl_base="${BUILDER_WORK_DIR}/kbuilder/_download"
     MY_DOWNLOAD_DIR="${shared_dl_base}/${REPO_VERSION:-unknown}"
@@ -175,12 +182,9 @@ ensure_local_cached_ib_sdk_env() {
     local shared_dl_host="${shared_dl_base_host}/${REPO_VERSION:-unknown}"
     mkdir -p "${shared_dl_host}"
     if [ -d "${arch_base_host}/download" ]; then
-      for part in sdk ib pkgs dl; do
-        if [ -d "${arch_base_host}/download/${part}" ]; then
-          mkdir -p "${shared_dl_host}/${part}"
-          cp -an "${arch_base_host}/download/${part}/." "${shared_dl_host}/${part}/" 2>/dev/null || true
-        fi
-      done
+      # Copy the top-level metadata as well (the target manifest, buildinfo
+      # files, sha256sums): config.sh reads the manifest from MY_DOWNLOAD_DIR.
+      cp -an "${arch_base_host}/download/." "${shared_dl_host}/" 2>/dev/null || true
     fi
   fi
   KOUHJ_SRC_DIR="${BUILDER_WORK_DIR}/kouhj_src"
