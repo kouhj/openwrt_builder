@@ -62,6 +62,17 @@ fi
 # and make changed files' timestamps most recent
 echo -e "OPENWRT_CUR_DIR=${OPENWRT_CUR_DIR}\nOPENWRT_COMPILE_DIR=$OPENWRT_COMPILE_DIR\nOPT_UPDATE_REPO=$OPT_UPDATE_REPO"
 
+# The SDK/ImageBuilder tarballs are downloaded for REPO_VERSION (e.g. 25.12.6),
+# but the source tree was checked out on REPO_BRANCH (usually master). Its
+# package versions then move with master, so the version-keyed package cache
+# never matches and dependency libraries are rebuilt on every run. Pin the
+# source tree to the release tag the SDK/IB belong to.
+_pin_tag=""
+if [ -n "${REPO_VERSION}" ] && [ "x${REPO_PIN_VERSION:-1}" != "x0" ] \
+   && printf '%s' "${REPO_VERSION}" | grep -qE '^[0-9]+\.[0-9]+'; then
+  _pin_tag="v${REPO_VERSION}"
+fi
+
 if [ "x${OPENWRT_CUR_DIR}" != "x${OPENWRT_COMPILE_DIR}" ] && [ -d "${OPENWRT_COMPILE_DIR}/.git" ] && [ "x${OPT_UPDATE_REPO}" != "x1" ]; then
   git clone "${OPENWRT_COMPILE_DIR}" "${OPENWRT_CUR_DIR}"
   git -C "${OPENWRT_CUR_DIR}" remote set-url origin "${REPO_URL}"
@@ -69,21 +80,20 @@ if [ "x${OPENWRT_CUR_DIR}" != "x${OPENWRT_COMPILE_DIR}" ] && [ -d "${OPENWRT_COM
   git -C "${OPENWRT_CUR_DIR}" checkout "${REPO_BRANCH}"
 else
   if [ -d "${OPENWRT_CUR_DIR}/.git" ]; then
-     git -C "${OPENWRT_CUR_DIR}" pull
+    if [ -n "${_pin_tag}" ]; then
+      # The pinned checkout is a detached tag, so "git pull" fails with
+      # "You are not currently on a branch". The tag is immutable; just make
+      # sure the ref exists and let the pin step below check it out.
+      git -C "${OPENWRT_CUR_DIR}" fetch -q origin "refs/tags/${_pin_tag}:refs/tags/${_pin_tag}" 2>/dev/null || true
+    else
+      git -C "${OPENWRT_CUR_DIR}" pull
+    fi
   else
     git clone -b "${REPO_BRANCH}" "${REPO_URL}" "${OPENWRT_CUR_DIR}"
   fi
 fi
 
-
-# The SDK/ImageBuilder tarballs are downloaded for REPO_VERSION (e.g. 25.12.6),
-# but the source tree was checked out on REPO_BRANCH (usually master). Its
-# package versions then move with master, so the version-keyed package cache
-# never matches and dependency libraries are rebuilt on every run. Pin the
-# source tree to the release tag the SDK/IB belong to.
-if [ -n "${REPO_VERSION}" ] && [ "x${REPO_PIN_VERSION:-1}" != "x0" ] \
-   && printf '%s' "${REPO_VERSION}" | grep -qE '^[0-9]+\.[0-9]+'; then
-  _pin_tag="v${REPO_VERSION}"
+if [ -n "${_pin_tag}" ]; then
   if ! git -C "${OPENWRT_CUR_DIR}" rev-parse -q --verify "refs/tags/${_pin_tag}^{commit}" >/dev/null 2>&1; then
     git -C "${OPENWRT_CUR_DIR}" fetch -q origin "refs/tags/${_pin_tag}:refs/tags/${_pin_tag}" 2>/dev/null || true
   fi
