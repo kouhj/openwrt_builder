@@ -83,6 +83,14 @@ elif [ "${CONFIG_CHANGED}" = "1" ] || [ ! -f "${OPENWRT_SDK_DIR_CONFIGURED_FILE}
   echo "${CONFIG_FP}" > "${CONFIG_FP_FILE}"
 fi
 
+# Print the effective selective package set after all helper selections and
+# make defconfig runs. This makes fresh-SDK dependency differences visible in CI.
+if [ "x${SDK_SELECTIVE:-1}" = "x1" ] && [ "x${SDK_PREBUILT:-0}" != "x1" ] && [ -f "${OPENWRT_SDK_DIR}/.config" ]; then
+  _sel_packages="$(grep -E '^CONFIG_PACKAGE_.*=[my]$' "${OPENWRT_SDK_DIR}/.config" | sed -E 's/^CONFIG_PACKAGE_//; s/=[my]$//' | LC_ALL=C sort | tr '\n' ' ' || true)"
+  echo "::info::Selective SDK package set ($(grep -cE '^CONFIG_PACKAGE_.*=[my]$' "${OPENWRT_SDK_DIR}/.config" || true)): ${_sel_packages}"
+  echo "::info::Selective SDK kmod set: $(grep -E '^CONFIG_PACKAGE_kmod-.*=[my]$' "${OPENWRT_SDK_DIR}/.config" | sed -E 's/^CONFIG_PACKAGE_//' | LC_ALL=C sort | tr '\n' ' ' || true)"
+fi
+
 # Optional ccache: rebuilds after a build_dir clean are much faster. The builder
 # image does not ship ccache, install it once per container.
 if [ "x${ENABLE_CCACHE:-1}" = "x1" ] && [ "x${SDK_PREBUILT:-0}" != "x1" ] && [ -f "${OPENWRT_SDK_DIR}/.config" ]; then
