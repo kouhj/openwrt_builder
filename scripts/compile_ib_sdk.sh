@@ -147,20 +147,24 @@ kmod-${pkgdir}"
       selective_targets+=("package/feeds/${feed}/${pkgdir}/compile")
     done
   done
-  # A just-regenerated SDK configuration used to force a clean rebuild of
-  # package/kernel/linux. In selective mode it is skipped unless explicitly
-  # requested; drop the marker so later runs do not rebuild it either.
+  # With a freshly generated configuration, package/kernel/linux clean-builds.
+  # Run that first and on its own: on a fresh official SDK the package/toolchain
+  # staging directory is being populated at the same time, and letting the
+  # kernel package race with the other selected targets makes packaging fail
+  # with missing module dependencies. The configuration is trimmed to the
+  # selected kmods, so this build is short.
   if [ -f "${OPENWRT_SDK_DIR}/.config-regenerated" ]; then
-    if [ "x${SDK_SELECTIVE_KERNEL:-0}" = "x1" ]; then
-      echo "::info::Fresh SDK configuration: building package/kernel/linux first"
-      compile "package/kernel/linux/compile" || true
-    else
-      echo "::info::Fresh SDK configuration: selective mode skips package/kernel/linux (official kmods come from the target repo)"
+    echo "::info::Fresh SDK configuration: building package/kernel/linux first"
+    if ! compile "package/kernel/linux/compile"; then
+      echo "::warning::kernel package build failed; recent log:"
+      tail -60 "${OPENWRT_SDK_DIR}/logs/package/kernel/linux/compile.txt" 2>/dev/null || true
     fi
     rm -f "${OPENWRT_SDK_DIR}/.config-regenerated"
   fi
   echo "::info::Selective SDK build (${#selective_targets[@]} targets)"
   if ! compile "${selective_targets[@]}" "package/index"; then
+    echo "::warning::selective SDK build failed; recent kernel log:"
+    tail -60 "${OPENWRT_SDK_DIR}/logs/package/kernel/linux/compile.txt" 2>/dev/null || true
     echo "::warning::selective SDK build failed; falling back to world"
     compile
   fi

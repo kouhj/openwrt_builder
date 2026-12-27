@@ -281,7 +281,12 @@ openwrt_sdk_install_ksoftethervpn() {
 
 	# Extra package dependencies for ksoftethervpn
 	for lib in zlib libiconv ncurses openssl readline libjson-c libubox libmd libnl-tiny nettle gmp libevent2 libmnl; do
-			[ -e $PKGS_DST_TOP/libs/$lib ] || ln -sf $PKGS_SRC_TOP/libs/$lib $PKGS_DST_TOP/libs/
+		# Do not create a dangling symlink when this OpenWrt release has no
+		# package/libs/libiconv (only libiconv-full). The old link made the
+		# SDK's find print "Too many levels of symbolic links".
+		[ -e "$PKGS_DST_TOP/libs/$lib" ] && continue
+		[ -d "$PKGS_SRC_TOP/libs/$lib" ] || continue
+		ln -sf "$PKGS_SRC_TOP/libs/$lib" "$PKGS_DST_TOP/libs/$lib"
 	done
 	for pkg in feeds/kouhj feeds/luci/luci-base feeds/packages/libs/gnutls feeds/packages/net/unbound feeds/packages/libs/expat\
 				kernel/cryptodev-linux utils/lua utils/ucode system/ubus system/uci system/ca-certificates; do
