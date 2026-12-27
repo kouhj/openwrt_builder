@@ -13,4 +13,8 @@ source "${SCRIPT_DIR}/../../host/docker.sh"
 # - ~/.wgetrc
 # - ~/.gitconfig
 
-docker_exec "${BUILDER_CONTAINER_ID}" "${BUILDER_WORK_DIR}/scripts/config_local_proxy.sh"
+docker_exec \
+  -e "http_proxy=${http_proxy:-http://proxy.cid.lab:3128}" \
+  -e "https_proxy=${https_proxy:-${http_proxy:-http://proxy.cid.lab:3128}}" \
+  -e "git_proxy_cache=${git_proxy_cache:-}" \
+  "${BUILDER_CONTAINER_ID}" "${BUILDER_WORK_DIR}/scripts/config_local_proxy.sh"

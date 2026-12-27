@@ -710,7 +710,11 @@ commit_dl_cache() {
 	git config --global --add safe.directory $DL_CACHE_DIR
 	git config --global user.name "builder"
 	git config --global user.email "builder@users.noreply"
-	git remote set-url origin http://x-access-token:$GH_PAT@${git_proxy_cache}github.com/kouhj/dl_cache.git
+	if [ -n "${git_proxy_cache:-}" ]; then
+		git remote set-url origin http://x-access-token:$GH_PAT@${git_proxy_cache}github.com/kouhj/dl_cache.git
+	else
+		git remote set-url origin https://x-access-token:$GH_PAT@github.com/kouhj/dl_cache.git
+	fi
 	if git status --porcelain | grep -q .; then
 		git add -A
 		DATE_FULL=$(date "+%Y%m%d-%H%M")

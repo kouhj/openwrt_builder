@@ -127,12 +127,25 @@ EOF
 }
 
 configure_git_proxy() {
-  if [ -z "${git_proxy_cache:-}" ]; then
+  local legacy_cache="proxy.cid.lab:8080/"
+  local site
+  # Remove rewrites left behind by older runs that forced all git traffic
+  # through the lab's read-through cache.
+  for site in "github.com" "codeberg.org" "git.openwrt.org" "gitlab.com"; do
+    git config --global --unset-all "url.http://${legacy_cache}${site}/.insteadOf" >/dev/null 2>&1 || true
+  done
+
+  if [ -n "${git_proxy_cache:-}" ]; then
+    git config --global "url.http://${git_proxy_cache}github.com/.insteadOf" "https://github.com/"
     return 0
   fi
 
-  local rewrite_url="http://${git_proxy_cache}github.com/"
-  git config --global url."${rewrite_url}".insteadOf "https://github.com/"
+  # Use the standard CONNECT proxy and accept its re-signed certificates, the
+  # same way the generated curlrc/wgetrc do inside the builder container.
+  local proxy_url="${https_proxy:-${http_proxy:-http://proxy.cid.lab:3128}}"
+  git config --global http.proxy "${proxy_url}"
+  git config --global https.proxy "${proxy_url}"
+  git config --global http.sslVerify false
 }
 
 cleanup() {
@@ -404,7 +417,12 @@ export ACT="${ACT:-false}"
 export HOST_DL_CACHE_DIR="${LOCAL_CACHE_DIR}/dl_cache"
 export HOST_KBUILDER_DIR="${LOCAL_CACHE_DIR}/kbuilder"
 
-export git_proxy_cache=proxy.cid.lab:8080/
+# The lab's shared git cache (proxy.cid.lab:8080) only serves refs that
+# already exist in its snapshot: OpenWrt feed pins fail with "upload-pack: not
+# our ref", and GitHub occasionally returns 502. Git goes to the upstream HTTPS
+# URLs through the standard lab proxy instead. Set GIT_PROXY_CACHE to opt back
+# into the old cache.
+export git_proxy_cache="${GIT_PROXY_CACHE:-}"
 
 # Captured again here in case the variable was only set by a wrapper script.
 EXPLICIT_COMPILE_THREADS="${EXPLICIT_COMPILE_THREADS:-${COMPILE_THREADS:-}}"
@@ -492,11 +510,8 @@ persistent_env_set OPT_UPDATE_REPO OPT_UPDATE_FEEDS OPT_PACKAGE_ONLY
 
 if should_run_step "06"; then
   run_step "${HOST_WORK_DIR}/scripts/cisteps/build-openwrt/06-get_builder.sh"
-
-  for git_site in "github.com" "codeberg.org" "git.openwrt.org" "gitlab.com"; do
-    docker exec -u 0 -i "${BUILDER_CONTAINER_ID}" /bin/bash -lc \
-      "git config --global url.\"http://${git_proxy_cache}${git_site}/\".insteadOf \"https://${git_site}/\""
-  done
+  # Git proxy/HTTPS settings are written by 07-00-localproxy.sh (via
+  # config_local_proxy.sh) before any git command runs in the container.
 fi
 
 if should_run_step "07"; then
