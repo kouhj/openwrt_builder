@@ -202,6 +202,12 @@ generate_openwrt_sdk_config() {
 	# package indexes, so dependencies of feed packages resolve. A partial
 	# package/feeds tree must not hide the missing feeds.
 	local _feed _ext _src_feeds="${OPENWRT_CUR_DIR}/feeds"
+	# A freshly extracted SDK tarball has no feeds/ directory at all (the
+	# source tree's feeds/ is updated by step 07, but the SDK is extracted
+	# earlier). Create it and the base feed link before adding the other
+	# checkouts; otherwise ln fails with ENOENT on GitHub runners.
+	mkdir -p "${OPENWRT_SDK_DIR}/feeds"
+	ln -sfn ../package "${OPENWRT_SDK_DIR}/feeds/base"
 	for _feed in packages luci routing telephony video openappfilter kouhj; do
 		[ -d "${_src_feeds}/${_feed}" ] || continue
 		rm -rf "${OPENWRT_SDK_DIR}/feeds/${_feed}"
