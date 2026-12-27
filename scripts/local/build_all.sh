@@ -1,9 +1,10 @@
 #!/bin/bash
 # Build several targets in parallel.
 #
-# Each target runs its normal local_compile.sh pipeline in its own container, so
-# the builds are independent.  CPU is split between the targets; the default is
-# to give every target nproc/targets (at most 32) make jobs.
+# Each target runs its normal local_compile.sh pipeline in its own per-target
+# workspace (automatic), so the builds are independent.  CPU is split between
+# the targets; the default is to give every target nproc/targets (at most 32)
+# make jobs.
 #
 # Usage:
 #   bash scripts/local/build_all.sh                       # all targets in user/
@@ -65,8 +66,8 @@ echo "targets : ${target_list[*]}"
 if [ "${PARALLEL}" = "1" ]; then
   echo "jobs    : ${JOBS} per target ($((${#target_list[@]} * JOBS)) make jobs total, ${NPROC} cores)"
   echo "NOTE    : parallel mode delegates to build_parallel.sh, which runs each"
-  echo "          target in its own runner container with isolated user/, .local_env"
-  echo "          and openwrt_firmware; firmware lands in openwrt_firmware/<target>/."
+  echo "          target as a host process in its own workspace with isolated user/current,"
+  echo "          .local_env and openwrt_firmware; firmware lands in openwrt_firmware/<target>/."
 else
   echo "jobs    : ${JOBS} per target, run one target after another"
 fi
@@ -89,8 +90,7 @@ for target in "${target_list[@]}"; do
   args=(-t "${target}")
   [ -n "${FROM_STEP}" ] && args+=(--from-step "${FROM_STEP}")
   if [ "${PARALLEL}" != "1" ]; then
-    # Sequential: the repository keeps per-run state in user/current and
-    # .local_env, so two targets must not run at the same time.
+    # Sequential: one target after another (each still uses its own workspace).
     if ( cd "${HOST_WORK_DIR}" && COMPILE_THREADS="${JOBS}" SDK_PKG_CACHE_PUSH="${PUSH}" \
          bash scripts/local/local_compile.sh "${args[@]}" > "${log}" 2>&1 ); then
       echo "PASS ${target}"

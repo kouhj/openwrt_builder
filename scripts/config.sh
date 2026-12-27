@@ -85,7 +85,7 @@ fi
 
 # Optional ccache: rebuilds after a build_dir clean are much faster. The builder
 # image does not ship ccache, install it once per container.
-if [ "x${ENABLE_CCACHE:-0}" = "x1" ] && [ "x${SDK_PREBUILT:-0}" != "x1" ] && [ -f "${OPENWRT_SDK_DIR}/.config" ]; then
+if [ "x${ENABLE_CCACHE:-1}" = "x1" ] && [ "x${SDK_PREBUILT:-0}" != "x1" ] && [ -f "${OPENWRT_SDK_DIR}/.config" ]; then
   if ! command -v ccache >/dev/null 2>&1; then
     apt-get -qq update >/dev/null 2>&1 || true
     DEBIAN_FRONTEND=noninteractive apt-get -qq install -y ccache >/dev/null 2>&1 || true
@@ -96,7 +96,7 @@ if [ "x${ENABLE_CCACHE:-0}" = "x1" ] && [ "x${SDK_PREBUILT:-0}" != "x1" ] && [ -
     config_option_set "${OPENWRT_SDK_DIR}/.config" CONFIG_CCACHE_DIR "\"${BUILDER_WORK_DIR}/kbuilder/_ccache\""
     echo "::info::ccache enabled: ${BUILDER_WORK_DIR}/kbuilder/_ccache"
   else
-    echo "::warning::ENABLE_CCACHE=1 but ccache is not available"
+    echo "::warning::ENABLE_CCACHE=1 but ccache is not available; continuing without it"
   fi
 fi
 

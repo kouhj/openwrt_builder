@@ -177,6 +177,9 @@ if [ "x${SDK_PREBUILT:-0}" != "x1" ] && { download_openwrt_latest_file $OPENWRT_
   repair_broken_buildbot_symlinks "${OPENWRT_SDK_DIR}"
 fi
 
+patch_openwrt_download_lock "${OPENWRT_IB_DIR}" || true
+[ "x${SDK_PREBUILT:-0}" = "x1" ] || patch_openwrt_download_lock "${OPENWRT_SDK_DIR}" || true
+
 # Seed the SDK source cache (dl/) from the local download cache; the git-based
 # dl_cache clone is only needed on a fresh SDK directory.
 ensure_sdk_dl_cache

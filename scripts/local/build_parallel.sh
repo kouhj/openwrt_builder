@@ -1,13 +1,12 @@
 #!/bin/bash
-# Build several targets in parallel, each inside its own runner container.
+# Build several targets in parallel as plain host processes.
 #
-# The normal pipeline keeps per-run state in user/current, .local_env and
-# openwrt_firmware.  Those paths are shared by every target, so two plain
-# local_compile.sh runs cannot overlap.  This script gives every target its own
-# copy of that state and runs the unchanged pipeline in a dedicated "runner"
-# container (a second container layer on top of the usual openwrt-builder-<target>),
-# while sharing the expensive caches (.cache/kbuilder, dl_cache) and the source
-# checkout on the host.
+# local_compile.sh now routes every standard target into its own per-target
+# workspace (${HOST_WORK_DIR}/.cache/targets/<target>/repo) with private
+# user/current, .local_env, openwrt_firmware and openwrt_bin, while sharing only
+# the read-mostly caches (.cache/kbuilder, .cache/dl_cache). Therefore no extra
+# runner container (and no docker-in-docker) is needed: each local_compile.sh
+# simply creates one openwrt-builder-<target> container as before.
 #
 # Usage:
 #   bash scripts/local/build_parallel.sh                 # all targets in user/
@@ -42,10 +41,8 @@ set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 HOST_WORK_DIR="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 CACHE_DIR="${HOST_WORK_DIR}/.cache"
-PARALLEL_ROOT="${CACHE_DIR}/parallel"
+WORKSPACE_ROOT="${CACHE_DIR}/targets"
 LOG_DIR="${CACHE_DIR}/build-logs"
-RUNNER_IMAGE="${RUNNER_IMAGE:-kouhj/openwrt-buildenv:latest}"
-RUNNER_PREFIX="${RUNNER_PREFIX:-openwrt-runner-}"
 
 TARGETS=""
 JOBS=""
@@ -90,6 +87,7 @@ if [ "${RESUME}" = "1" ] && [ "${REMOVE_BEFORE}" = "1" ]; then
   echo "--resume cannot be combined with --remove-container-before" >&2
   exit 2
 fi
+[ "${CLEAN_WORKSPACES}" = "1" ] && CLEAN_BUILD=1
 if [ "${CLEAN_BUILD}" = "1" ] && [ -n "${FROM_STEP}" ]; then
   echo "note: --clean always starts from step 01; ignoring --from-step ${FROM_STEP}" >&2
   FROM_STEP=""
@@ -113,7 +111,7 @@ JOBS_PER=$(( JOBS_TOTAL / ${#target_list[@]} ))
 # may still reuse the cross-target download cache.
 SHARED_DOWNLOAD="${KBUILDER_SHARED_DOWNLOAD:-$([ ${#target_list[@]} -gt 1 ] && echo 0 || echo 1)}"
 
-mkdir -p "${LOG_DIR}" "${PARALLEL_ROOT}"
+mkdir -p "${LOG_DIR}" "${WORKSPACE_ROOT}"
 
 # Docker wrapper: this script itself runs on the host, where docker may need sudo.
 DOCKER=()
@@ -136,19 +134,19 @@ echo "targets : ${target_list[*]}"
 echo "jobs    : ${JOBS_PER} per target (${JOBS_TOTAL} total, ${NPROC} cores)"
 [ -n "${FROM_STEP}" ] && echo "from    : step ${FROM_STEP}"
 echo "logs    : ${LOG_DIR}/"
-echo "runner  : ${RUNNER_IMAGE}"
+echo "mode    : direct host processes, per-target workspaces under ${WORKSPACE_ROOT}"
 
 mkdir -p "${HOST_WORK_DIR}/openwrt_firmware"
 
 cleanup() {
-  local target
-  for target in "${target_list[@]}"; do
-    docker_do rm -f "${RUNNER_PREFIX}${target}" >/dev/null 2>&1 || true
+  local p
+  for p in "${pids[@]:-}"; do
+    [ -n "${p}" ] && kill "${p}" 2>/dev/null || true
   done
 }
 trap cleanup EXIT INT TERM
 
-declare -a names=() statuses=() logs=() runners=()
+declare -a names=() statuses=() logs=() pids=()
 
 remove_path() {
   local path="$1"
@@ -168,124 +166,34 @@ builder_running() {
   docker_do inspect -f '{{.State.Running}}' "${name}" 2>/dev/null | grep -qx true
 }
 
-# --prepare_workspace_resume keeps the existing user/current, .local_env and
-# openwrt_bin in the workspace; only the scripts are refreshed from the repo.
-prepare_workspace_resume() {
-  local target="$1" ws="$2" step="${3:-}"
-  local repo="${ws}/repo"
-  mkdir -p "${repo}" "${repo}/.local_env" "${repo}/openwrt_bin" "${repo}/tmp"
-  mkdir -p "${repo}/kouhj_src"
-  # Do not reuse firmware metadata from an earlier run: a new profiles.json /
-  # sha256sums would otherwise be renamed to the per-target suffix because the
-  # stale canonical files still exist, leaving an inconsistent checksum file.
-  # Keep the directory only when step 14 itself is being re-run.
-  if [ "${step}" != "14" ]; then
-    remove_path "${repo}/openwrt_firmware" || true
-  fi
-  # Files written by the inner runner container are root-owned, so the host
-  # user cannot refresh or delete them directly. Use sudo -n rsync when the
-  # workspace is not writable (the normal case on a resumed build).
-  local rsync_cmd=(rsync)
-  if [ "$(id -u)" != "0" ] && sudo -n true >/dev/null 2>&1; then
-    rsync_cmd=(sudo -n rsync)
-  fi
-  "${rsync_cmd[@]}" -a --delete "${HOST_WORK_DIR}/scripts/" "${repo}/scripts/"
-  if [ ! -d "${repo}/user" ]; then
-    "${rsync_cmd[@]}" -a --delete "${HOST_WORK_DIR}/user/" "${repo}/user/"
-    remove_path "${repo}/user/current" || true
-  fi
-  if [ -d "${HOST_WORK_DIR}/kouhj_src/.git" ] && [ ! -d "${repo}/kouhj_src/.git" ]; then
-    "${rsync_cmd[@]}" -a --delete "${HOST_WORK_DIR}/kouhj_src/" "${repo}/kouhj_src/"
-  fi
-  chmod 777 "${repo}/tmp" 2>/dev/null || sudo -n chmod 777 "${repo}/tmp" 2>/dev/null || true
-  ln -sfn "${CACHE_DIR}" "${repo}/.cache"
-}
-
-# --clean: remove the target's runner/builder containers, workspace and the
+# --clean: remove the target's builder container, per-target workspace and the
 # extracted SDK/IB trees; download tarballs and shared caches are kept.
 clean_target_state() {
   local target="$1" ws="$2" kdir
-  docker_do rm -f "${RUNNER_PREFIX}${target}" "$(builder_container "${target}")" >/dev/null 2>&1 || true
+  docker_do rm -f "$(builder_container "${target}")" >/dev/null 2>&1 || true
   remove_path "${ws}" || true
   kdir="${CACHE_DIR}/kbuilder/${target}"
   remove_path "${kdir}/sdk" || true
   remove_path "${kdir}/ib" || true
-  echo "clean   : removed containers, workspace and extracted SDK/IB for ${target}"
+  echo "clean   : removed builder container, workspace and extracted SDK/IB for ${target}"
 }
 
-prepare_workspace() {
-  local target="$1" ws="$2"
-  local repo="${ws}/repo"
-  if [ "${CLEAN_WORKSPACES}" = "1" ]; then
-    remove_path "${ws}" || true
-  fi
-  mkdir -p "${repo}"
-  # The runner executes the real scripts from a per-target copy so that
-  # HOST_WORK_DIR resolves to the workspace, and every path handed to the
-  # inner build container is a host path inside this workspace.
-  # A reused workspace may contain root-owned files from a previous runner
-  # container, so sync with sudo -n rsync when it is available.
-  local rsync_cmd=(rsync)
-  if [ "$(id -u)" != "0" ] && sudo -n true >/dev/null 2>&1; then
-    rsync_cmd=(sudo -n rsync)
-  fi
-  "${rsync_cmd[@]}" -a --delete "${HOST_WORK_DIR}/scripts/" "${repo}/scripts/"
-  "${rsync_cmd[@]}" -a --delete "${HOST_WORK_DIR}/user/" "${repo}/user/"
-  remove_path "${repo}/user/current" || true
-  remove_path "${repo}/openwrt_firmware" || true
-  mkdir -p "${repo}/kouhj_src" "${repo}/.local_env" \
-           "${repo}/openwrt_firmware" "${repo}/openwrt_bin" "${repo}/tmp"
-  chmod 777 "${repo}/tmp" 2>/dev/null || sudo -n chmod 777 "${repo}/tmp" 2>/dev/null || true
-  if [ -d "${HOST_WORK_DIR}/kouhj_src/.git" ]; then
-    "${rsync_cmd[@]}" -a --delete "${HOST_WORK_DIR}/kouhj_src/" "${repo}/kouhj_src/"
-  fi
-  # Shared caches: the symlink is absolute, so the host docker daemon
-  # resolves .cache/kbuilder and .cache/dl_cache to the real cache dirs.
-  ln -sfn "${CACHE_DIR}" "${repo}/.cache"
-}
-
+# Start one local_compile.sh as a host process. The per-target workspace is
+# created automatically by local_compile.sh itself.
 start_runner() {
-  local target="$1" ws="$2" log="$3" step="${4:-}"
-  local name="${RUNNER_PREFIX}${target}"
-  local repo="${ws}/repo"
-  local -a cmd=(bash scripts/local/local_compile.sh -t "${target}")
+  local target="$1" log="$2" step="${3:-}"
+  local -a cmd=(bash "${HOST_WORK_DIR}/scripts/local/local_compile.sh" -t "${target}")
   [ -n "${step}" ] && cmd+=(--from-step "${step}")
   [ "${REMOVE_BEFORE}" = "1" ] && cmd+=(--remove-container-before)
-
-  docker_do rm -f "${name}" >/dev/null 2>&1 || true
-
-  local -a run=(run -d --name "${name}" -u 0 --network host
-    -e "HOST_TMP_DIR=${repo}/tmp"
-    -e "COMPILE_THREADS=${JOBS_PER}"
-    -e "SDK_PKG_CACHE_PUSH=${PUSH}"
-    -e "KBUILDER_SHARED_DOWNLOAD=${SHARED_DOWNLOAD}"
-    -v "${HOST_WORK_DIR}:${HOST_WORK_DIR}"
-    -v "/var/run/docker.sock:/var/run/docker.sock"
-    -v "/usr/bin/docker:/usr/bin/docker:ro"
-    "${RUNNER_IMAGE}" /bin/bash -lc "cd $(printf '%q' "${repo}") && $(printf '%q ' "${cmd[@]}")")
-  # Optional: disable restoring per-package caches (e.g. SDK_PKG_CACHE=0 for a
-  # clean rebuild across OpenWrt versions).
-  if [ -n "${SDK_PKG_CACHE:-}" ]; then
-    run+=(-e "SDK_PKG_CACHE=${SDK_PKG_CACHE}")
-  fi
-
-  docker_do "${run[@]}" >"${ws}/.runner-id" 2>"${ws}/.runner-err" || {
-    echo "failed to start runner for ${target}:" >&2
-    sed 's/^/  /' "${ws}/.runner-err" >&2
-    return 1
-  }
-
-  if [ "${NO_LOGS}" != "1" ]; then
-    docker_do logs -f "${name}" >"${log}" 2>&1 &
-  fi
-}
-
-collect_firmware() {
-  local target="$1" ws="$2"
-  if [ -d "${ws}/repo/openwrt_firmware" ]; then
-    mkdir -p "${HOST_WORK_DIR}/openwrt_firmware/${target}"
-    rsync -a --delete "${ws}/repo/openwrt_firmware/" "${HOST_WORK_DIR}/openwrt_firmware/${target}/" || true
-  fi
+  (
+    cd "${HOST_WORK_DIR}"
+    export COMPILE_THREADS="${JOBS_PER}"
+    export SDK_PKG_CACHE_PUSH="${PUSH}"
+    export KBUILDER_SHARED_DOWNLOAD="${SHARED_DOWNLOAD}"
+    [ -n "${SDK_PKG_CACHE:-}" ] && export SDK_PKG_CACHE
+    exec "${cmd[@]}"
+  ) >"${log}" 2>&1 &
+  last_pid=$!
 }
 
 # ---------------------------------------------------------------------------
@@ -423,7 +331,7 @@ for target in "${target_list[@]}"; do
     echo "skip unknown target: ${target}" >&2
     continue
   fi
-  ws="${PARALLEL_ROOT}/${target}"
+  ws="${WORKSPACE_ROOT}/${target}"
   log="${LOG_DIR}/${target}.log"
   echo "=== ${target} -> ${log}"
   step="${FROM_STEP}"
@@ -442,22 +350,17 @@ for target in "${target_list[@]}"; do
   fi
   if [ "${DRY_RUN}" = "1" ]; then
     echo "    (dry run) mode $([ "${CLEAN_BUILD}" = 1 ] && echo clean || { [ "${RESUME}" = 1 ] && echo resume || echo normal; }) step ${step:-01} workspace ${ws}"
-    echo "    (dry run) runner ${RUNNER_PREFIX}${target} runs: bash scripts/local/local_compile.sh -t ${target} ${step:+--from-step ${step}}"
+    echo "    (dry run) host process runs: bash scripts/local/local_compile.sh -t ${target} ${step:+--from-step ${step}}"
     continue
   fi
   if [ "${CLEAN_BUILD}" = "1" ]; then
     clean_target_state "${target}" "${ws}"
-    prepare_workspace "${target}" "${ws}" || { echo "workspace prep failed: ${target}" >&2; continue; }
-  elif [ "${resumable}" = "1" ]; then
-    # Any resumed step (also --from-step 11/14) must keep user/current,
-    # .local_env and the prepared SDK/IB state; only refresh scripts.
-    prepare_workspace_resume "${target}" "${ws}" "${step}" || { echo "workspace prep failed: ${target}" >&2; continue; }
-  else
-    prepare_workspace "${target}" "${ws}" || { echo "workspace prep failed: ${target}" >&2; continue; }
   fi
-  start_runner "${target}" "${ws}" "${log}" "${step}" || continue
+  last_pid=""
+  start_runner "${target}" "${log}" "${step}"
+  [ -n "${last_pid}" ] || { echo "failed to start ${target}" >&2; continue; }
   names+=("${target}")
-  runners+=("${RUNNER_PREFIX}${target}")
+  pids+=("${last_pid}")
   logs+=("${log}")
 done
 
@@ -475,21 +378,20 @@ fi
 status=0
 for i in "${!names[@]}"; do
   target="${names[$i]}"
-  ws="${PARALLEL_ROOT}/${target}"
   echo "--- waiting for ${target}"
-  rc="$(docker_do wait "${runners[$i]}" 2>/dev/null || echo 125)"
+  rc=0
+  wait "${pids[$i]}" || rc=$?
   echo "=== ${target} finished rc=${rc} ===" >> "${logs[$i]}" 2>/dev/null || true
   if [ "${rc}" = "0" ]; then
     echo "PASS ${target}"
-    collect_firmware "${target}" "${ws}"
   else
     echo "FAIL ${target} (rc=${rc})"
     tail -30 "${logs[$i]}" 2>/dev/null | sed 's/^/    /'
     status=1
   fi
   statuses+=("${rc}")
-  docker_do rm -f "${runners[$i]}" >/dev/null 2>&1 || true
 done
+pids=()
 
 echo
 echo "summary:"

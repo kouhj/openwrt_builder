@@ -472,27 +472,36 @@ bash scripts/local/local_compile.sh -t x64 --build-mode test
 bash scripts/local/local_compile_all.sh
 ```
 
-Parallel builds (each target in its own isolated runner container):
+Parallel builds (plain host processes, per-target workspaces):
 ```bash
+bash scripts/local/local_compile.sh -t x64                         # single target (also gets its own workspace)
 bash scripts/local/build_parallel.sh -t ax6s,cr6609,x64            # all at once
 bash scripts/local/build_parallel.sh -t ax6s,cr6609 -j 32          # split 32 make jobs
 bash scripts/local/build_parallel.sh -t ax3000t --from-step 09     # incremental
 bash scripts/local/build_all.sh -t ax6s,cr6609 --parallel          # alias
+bash scripts/local/local_compile_all.sh                            # one target after another
 ```
+- **Per-target workspace (automatic).** Every standard target runs inside `.cache/targets/<target>/repo/`, with its own `user/current`, `.local_env`, `openwrt_bin`, `openwrt_firmware`, `tmp` and `kouhj_src`. Only the read-mostly caches are shared through a symlink to the main `.cache/` (`kbuilder/`, `dl_cache/`, `_ccache/`). Parallel `local_compile.sh` runs therefore no longer clobber each other's `user/current` or persistent vars. `build_parallel.sh` just starts one host `local_compile.sh` process per target — there is no extra runner container layer and no docker-in-docker; each target still gets the usual single `openwrt-builder-<target>` container. Set `KBUILDER_WORKSPACE_DISABLE=1` to run directly in the checkout (old behavior, sequential only).
 - When started inside tmux/byobu-tmux, a `build-parallel` window opens automatically with one pane per target (auto-detected; `--split` forces it, `--no-split` disables it):
   - 1 target: 1×1; 2: side by side; 3: one large left pane + two stacked right;
   - 4: 2×2; 5: 2×2 on top and one full-width pane below; 6: 3×2 (three columns, two rows).
   - Each pane tails that target's log and shows `=== <target> finished rc=<code> ===` at the end; close the window with `tmux kill-window -t build-parallel` when you are done reading.
-- Every target gets its own `user/`, `.local_env/`, `openwrt_firmware/` and `/tmp/builder`; the shared caches (`.cache/kbuilder`, `.cache/dl_cache`) and the source checkout are reused.
-- The runner containers are named `openwrt-runner-<target>` and are removed when the build finishes; per-target logs stay in `.cache/build-logs/<target>.log`.
-- Firmware is collected into `openwrt_firmware/<target>/` (instead of directly into `openwrt_firmware/`) to avoid collisions.
-- Workspaces live in `.cache/parallel/<target>/`; keep them between runs for incremental builds, or pass `--clean-workspaces` to reset.
-- Build modes:
-  - default: keep the builder container and workspace state, rerun the pipeline from step 01 (fresh config, incremental compile);
-  - `--clean`: delete `openwrt-runner-<target>`, `openwrt-builder-<target>`, the workspace and the extracted `sdk/ib` trees, then rebuild from step 01. Downloaded SDK/IB tarballs, shared `.cache/kbuilder/_download`, `.cache/dl_cache` and the package cache are kept, so this is a clean build without re-downloading;
-  - `--resume`: keep the container and workspace and continue inside the existing `openwrt-builder-<target>`; uses `--from-step` if given, otherwise step 09 (reuses the existing source/config and recompiles incrementally). Falls back to step 01 when there is no resumable container.
-- Container layers: `openwrt-runner-<target>` is the per-target wrapper that isolates `user/current`, `.local_env` and `openwrt_firmware`, mounts the docker socket and runs `local_compile.sh`; `openwrt-builder-<target>` is created by the pipeline's step 06 inside that runner and is the actual OpenWrt build environment. The runner is removed after the build; the builder is kept for incremental builds (and removed by `--clean`).
+- Per-target logs live in `.cache/build-logs/<target>.log`. Firmware is collected into `openwrt_firmware/<target>/` (flat files, for compatibility), plus `openwrt_firmware/<target>/versions/<REPO_VERSION>/`, a `latest` symlink and a `BUILD-REPORT.md` (duration, firmware sizes/sha256, ccache stats). Only the newest `KEEP_FIRMWARE_VERSIONS` (default 3) version directories are kept.
+- Build modes of `build_parallel.sh`:
+  - default: keep the builder container, workspace and downloads, rerun the pipeline from step 01 (fresh config, incremental compile);
+  - `--clean`: delete `openwrt-builder-<target>`, the per-target workspace and the extracted `sdk/ib` trees, then rebuild from step 01. Downloaded SDK/IB tarballs, shared `.cache/kbuilder/_download`, `.cache/dl_cache` and `_ccache` are kept, so this is a clean build without re-downloading everything;
+  - `--resume`: keep the container and workspace and continue inside the existing `openwrt-builder-<target>`; uses `--from-step` if given, otherwise step 09. Falls back to step 01 when there is no resumable container.
 - `--cache-push` is safest in a sequential build; parallel pushes share one cache-repository worktree.
+
+Speed knobs (defaults are on):
+- `ENABLE_CCACHE=1` — SDK builds use ccache stored in the shared `.cache/kbuilder/_ccache` (installed into the builder container on first use if missing); set to `0` in `settings.ini` or the environment to disable.
+- `SDK_SELECTIVE=1` — build only SDK feed directories that provide at least one package requested by the target manifest/settings (`SDK_SELECTIVE_FEEDS`, default `kouhj openappfilter`), plus `package/index`. `package/kernel/linux` is not built explicitly by default; set `SDK_SELECTIVE_KERNEL=1` to request it (make dependency resolution can still build kmods required by a selected local package). Everything else installed by the ImageBuilder comes from the official prebuilt package repositories. Falls back to a world build if the selective build fails. Set `SDK_SELECTIVE=0` to force a full world build.
+- `SDK_PKG_CACHE=0` is now the default (per-package SDK cache opt-in only: `SDK_PKG_CACHE=1`).
+- `IB_EXTRA_PACKAGES` / `packages.ssv`: a package that is not available in the configured repositories is now a hard error — missing packages are never silently dropped. `validate_build_inputs` checks the mirror URLs, manifest and SDK/IB extraction before compiling (`VALIDATE_BUILD_INPUTS=0` to skip).
+- Shared downloads: `scripts/lib/builder.sh:patch_openwrt_download_lock` injects a per-file `flock` into OpenWrt's `scripts/download.pl`, so parallel targets can safely share `.cache/kbuilder/_download/<version>/sdk`. Use `KBUILDER_SHARED_DOWNLOAD=0` to force per-target download dirs.
+- `user/default/ib/python-wheels/` ships the Python wheels needed by the `textual`-based `config-script`; the rootfs hook installs them offline (`pip install --no-index --find-links`). No network/pip access during rootfs preparation.
+- `scripts/local/publish_mirror.sh -t <target>` publishes a local build or the community `ax3000t` tree into the standard `releases/<version>/targets/<board>/<subtarget>/` + `releases/<version>/packages/<arch>/<feed>/` layout with regenerated `sha256sums` and merged target package index. `scripts/local/local_pkg_server.sh` serves the chosen mirror root (default `/mnt/vfs/openwrt`, fallback `.cache/mirror`) on port 8080 via `openwrt-local-pkg.service`.
+- Cleanup: `bash scripts/local/local_cleanup.sh --all --dry-run` previews; add `--yes` to delete. Categories: old versioned firmware (`--keep-firmware`), old `_download/<version>` dirs (`--keep-downloads`), old logs (`--keep-logs-days`), legacy/idle workspaces (`--keep-workspace-days`), old extracted SDK/IB trees (keeps newest per target) and unused package-cache scratch dirs.
 
 Notes:
 - The local script skips registry login/push flow.

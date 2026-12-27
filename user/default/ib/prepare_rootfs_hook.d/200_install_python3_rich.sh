@@ -1,42 +1,36 @@
-GID=$(id -g)
-cat > $1/tmp/install.sh <<- EOF
-	#!/bin/sh +x
-	# The lab proxy re-signs TLS connections, so pip's default certificate
-	# check fails against PyPI. Use the mirror configured by
-	# 210_change_pip3_source.sh (or explicit trusted hosts) instead.
-	#
-	# PYTHONUSERBASE=/usr makes "--user" install into the system
-	# site-packages (/usr/lib/python3.14/site-packages) and /usr/bin instead
-	# of /root/.local.  Installing with an explicit --user also avoids pip's
-	# "normal site-packages is not writeable" fallback warning that used to
-	# leave a second pip under /root/.local inside the image.
-	# Bounded: a stalled proxy/DNS must not freeze the whole image build.
-	echo 'python3-rich: installing textual/rich with pip (bounded: 20s socket timeout, 1 retry, will fall back if offline) ...'
-	PYTHONUSERBASE=/usr /usr/bin/python3 -m pip install --user \
-		--no-warn-script-location --upgrade textual --timeout 20 --retries 1 \
-		--index-url http://mirrors.aliyun.com/pypi/simple/ \
-		--trusted-host mirrors.aliyun.com || \
-	PYTHONUSERBASE=/usr /usr/bin/python3 -m pip install --user \
-		--no-warn-script-location --upgrade textual --timeout 20 --retries 1 \
-		--trusted-host pypi.org --trusted-host files.pythonhosted.org || \
-	echo 'python3-rich: pip install timed out or failed, keeping the packaged python3'
-	# Drop the pip download cache; it is not needed in the image.
+#!/bin/bash
+# Install textual/rich into the rootfs from wheels committed in this profile.
+# No network / pip index is used: the wheels are bound read-only into proot.
+WHEELS_DIR="${BUILDER_PROFILE_DIR}/ib/python-wheels"
+if [ ! -d "${WHEELS_DIR}" ] || ! ls "${WHEELS_DIR}"/textual-*.whl >/dev/null 2>&1; then
+	echo "::warning::python-wheels are missing under ${WHEELS_DIR}; skipping textual installation"
+	exit 0
+fi
+
+cat > "$1/tmp/install.sh" <<- 'EOF'
+	#!/bin/sh
+	# Offline install: only the pinned wheels mounted at /tmp/wheels are used.
+	# PYTHONUSERBASE=/usr installs into the system site-packages (/usr/lib/python3*/site-packages)
+	# and /usr/bin instead of /root/.local.
+	echo 'python3-rich: installing textual/rich from local wheels (offline) ...'
+	PYTHONUSERBASE=/usr /usr/bin/python3 -m pip install --user --no-index \
+		--no-warn-script-location --find-links /tmp/wheels textual==8.2.8
+	# Drop any pip cache; it is not needed in the image.
 	rm -rf /root/.cache /root/.local
 	# /tmp/resolv.conf may exist and cannot be removed
 	rm -rf /tmp/* /tmp/.cache /dev/null || true
 EOF
 
-echo 'python3-rich: starting bounded pip install inside the image (max ~3 min, Ctrl-C is safe) ...'
+echo 'python3-rich: starting offline pip install inside the image ...'
 if [ -z "$CONFIG_ARCH" ]; then
 	echo "CONFIG_ARCH is not set."
 	exit 1
-elif compgen -c qemu-${CONFIG_ARCH} > /dev/null; then
-	if [ "$CONFIG_ARCH" == "x86_64" ]; then
-		timeout 90 proot -r $1 -0 -b /etc/resolv.conf /bin/sh /tmp/install.sh || true
-	else
-		timeout 90 proot -r $1 -0 -b /etc/resolv.conf -q qemu-${CONFIG_ARCH} /bin/sh /tmp/install.sh || true
-	fi
+elif [ "$CONFIG_ARCH" = "x86_64" ]; then
+	timeout 180 proot -r "$1" -0 -b "${WHEELS_DIR}:/tmp/wheels" -b /etc/resolv.conf /bin/sh /tmp/install.sh
 else
-	echo "CONFIG_ARCH=$CONFIG_ARCH is not supported by qemu-user."
-	exit 1
+	if ! command -v "qemu-${CONFIG_ARCH}" >/dev/null 2>&1; then
+		echo "CONFIG_ARCH=$CONFIG_ARCH is not supported by qemu-user."
+		exit 1
+	fi
+	timeout 180 proot -r "$1" -0 -b "${WHEELS_DIR}:/tmp/wheels" -b /etc/resolv.conf -q "qemu-${CONFIG_ARCH}" /bin/sh /tmp/install.sh
 fi

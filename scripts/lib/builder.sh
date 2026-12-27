@@ -155,6 +155,31 @@ generate_openwrt_sdk_config() {
 
 	cd "${OPENWRT_SDK_DIR}"
 	cp -a ${OPENWRT_IB_DIR}/.config.orig ${CONFIG_FILE}
+	if [ "x${SDK_SELECTIVE:-1}" = "x1" ]; then
+		# The release ImageBuilder .config.orig has every package set to =y.
+		# For a selective SDK build keep only target/toolchain settings; the
+		# explicit profile packages are enabled after this function returns.
+		# Turn every explicitly enabled package into an explicit "is not
+		# set" line; keeping the existing not-set lines is essential because
+		# otherwise Kconfig would fall back to its tristate default (m).
+		sed -i -E \
+			-e 's/^CONFIG_PACKAGE_([^=]+)=[my]$/# CONFIG_PACKAGE_\1 is not set/' \
+			-e 's/^CONFIG_ALL=.*/# CONFIG_ALL is not set/' \
+			-e 's/^CONFIG_ALL_NONSHARED=.*/# CONFIG_ALL_NONSHARED is not set/' \
+			-e 's/^CONFIG_ALL_KMODS=.*/# CONFIG_ALL_KMODS is not set/' \
+			"${CONFIG_FILE}"
+		for _opt in CONFIG_ALL CONFIG_ALL_NONSHARED CONFIG_ALL_KMODS; do
+			grep -q "^# ${_opt} is not set$" "${CONFIG_FILE}" || echo "# ${_opt} is not set" >> "${CONFIG_FILE}"
+		done
+		# The official SDK ships Config-build.in with every package given a
+		# default (y or m). Neutralize package defaults only, so only packages
+		# explicitly requested below (and their dependencies) are built.
+		awk '
+			/^config / { _pkg = ($2 ~ /^PACKAGE_/) }
+			_pkg && /^[ \t]+default [my][ \t]*$/ { sub(/default [my]/, "default n") }
+			{ print }
+		' Config-build.in > Config-build.in.tmp && mv Config-build.in.tmp Config-build.in
+	fi
 	mkdir -p "${MY_DOWNLOAD_DIR}/sdk"
 	config_option_set ${CONFIG_FILE} CONFIG_DOWNLOAD_FOLDER "\"${MY_DOWNLOAD_DIR}/sdk\""
 
@@ -163,13 +188,36 @@ generate_openwrt_sdk_config() {
 		update_config_from_file ${CONFIG_FILE} ${file}
 	done
 
-	# The SDK tarball ships the feed sources but not the installed package
-	# symlinks (package/feeds). Without them the generated .config only sees
-	# the base package tree, so install the feeds before running defconfig.
-	[ -d package/feeds ] || ./scripts/feeds install -a
+	# The SDK tarball only ships a small subset of the base package tree.
+	# Link in the remaining base packages from the full source checkout so
+	# their dependencies (for example libpcre2 for glib2) are also visible.
+	local _rel _src_pkg="${OPENWRT_CUR_DIR}/package"
+	while IFS= read -r _rel; do
+		[ -e "${OPENWRT_SDK_DIR}/package/${_rel}" ] && continue
+		ln -sfn "${_src_pkg}/${_rel}" "${OPENWRT_SDK_DIR}/package/${_rel}"
+	done < <(cd "${_src_pkg}" && find . -mindepth 1 -maxdepth 4 -type d -not -path './feeds*' -printf '%P\n' | LC_ALL=C sort)
+
+	# The SDK tarball only ships the base feed. Reuse the feed checkouts that
+	# step 07 already updated in the OpenWrt source tree, including their
+	# package indexes, so dependencies of feed packages resolve. A partial
+	# package/feeds tree must not hide the missing feeds.
+	local _feed _ext _src_feeds="${OPENWRT_CUR_DIR}/feeds"
+	for _feed in packages luci routing telephony video openappfilter kouhj; do
+		[ -d "${_src_feeds}/${_feed}" ] || continue
+		rm -rf "${OPENWRT_SDK_DIR}/feeds/${_feed}"
+		ln -sfn "${_src_feeds}/${_feed}" "${OPENWRT_SDK_DIR}/feeds/${_feed}"
+		for _ext in index targetindex; do
+			if [ -e "${_src_feeds}/${_feed}.${_ext}" ]; then
+				ln -sfn "${_src_feeds}/${_feed}.${_ext}" "${OPENWRT_SDK_DIR}/feeds/${_feed}.${_ext}"
+			fi
+		done
+	done
+	# package/feeds is only a generated symlink tree; always refresh it.
+	rm -rf package/feeds
+	./scripts/feeds install -a
 
 	# This will fix the necesary options due to the manual configuration changes above
-	make defconfig
+	make defconfig || return $?
 }
 
 
@@ -204,7 +252,9 @@ generate_openwrt_ib_config() {
 
 openwrt_sdk_install_oaf() {
 	mkdir -p feeds/luci
-	ln -sfn $OPENWRT_CUR_DIR/feeds/luci/luci.mk $OPENWRT_SDK_DIR/feeds/luci/luci.mk
+	if [ ! -e "$OPENWRT_SDK_DIR/feeds/luci/luci.mk" ]; then
+		ln -sfn "$OPENWRT_CUR_DIR/feeds/luci/luci.mk" "$OPENWRT_SDK_DIR/feeds/luci/luci.mk"
+	fi
 
 	ln -sfn ../../feeds/openappfilter package/feeds/openappfilter
 	ln -sfn $OPENWRT_CUR_DIR/feeds/openappfilter $OPENWRT_SDK_DIR/feeds/openappfilter
@@ -225,14 +275,14 @@ openwrt_sdk_install_ksoftethervpn() {
 
 	# Extra package dependencies for ksoftethervpn
 	for lib in zlib libiconv ncurses openssl readline libjson-c libubox libmd libnl-tiny nettle gmp libevent2 libmnl; do
-			[ -h $PKGS_DST_TOP/libs/$lib ] || ln -sf $PKGS_SRC_TOP/libs/$lib $PKGS_DST_TOP/libs/
+			[ -e $PKGS_DST_TOP/libs/$lib ] || ln -sf $PKGS_SRC_TOP/libs/$lib $PKGS_DST_TOP/libs/
 	done
 	for pkg in feeds/kouhj feeds/luci/luci-base feeds/packages/libs/gnutls feeds/packages/net/unbound feeds/packages/libs/expat\
 				kernel/cryptodev-linux utils/lua utils/ucode system/ubus system/uci system/ca-certificates; do
-			[ -h $PKGS_DST_TOP/$pkg ] || ln -sf $PKGS_SRC_TOP/$pkg $PKGS_DST_TOP/$pkg
+			[ -e $PKGS_DST_TOP/$pkg ] || ln -sf $PKGS_SRC_TOP/$pkg $PKGS_DST_TOP/$pkg
 	done
 	for inc in openssl-module.mk; do
-			[ -h $OPENWRT_SDK_DIR/include/$inc ] || ln -sf $OPENWRT_CUR_DIR/include/$inc $OPENWRT_SDK_DIR/include/
+			[ -e $OPENWRT_SDK_DIR/include/$inc ] || ln -sf $OPENWRT_CUR_DIR/include/$inc $OPENWRT_SDK_DIR/include/
 	done
 
 	popd >/dev/null
@@ -583,6 +633,26 @@ housekeep_local_downloads() {
 	find ${MY_DOWNLOAD_DIR} -type f -ctime +7 -delete
 }
 
+# OpenWrt's scripts/download.pl writes "$file.dl"/"$file.hash" next to the
+# final output without any inter-process lock.  Several build containers that
+# share one download directory can therefore overwrite each other's partial
+# downloads.  Inject a per-file flock (inside the shared directory, so it also
+# works across containers) into the unpacked SDK/source trees.
+# OPENWRT_DOWNLOAD_LOCK_PATCH
+patch_openwrt_download_lock() {
+	local tree="$1"
+	local dl="${tree}/scripts/download.pl"
+	[ -f "$dl" ] || return 0
+	grep -q 'OPENWRT_DOWNLOAD_LOCK_PATCH' "$dl" && return 0
+	command -v perl >/dev/null 2>&1 || { echo "::warning::perl not found; cannot patch download.pl locking"; return 0; }
+	perl -0pi -e 's/use warnings;\n/use warnings;\nuse Fcntl qw(:flock);\n# OPENWRT_DOWNLOAD_LOCK_PATCH\nmy (\$dl_lock_target, \$dl_lock_name) = \@ARGV;\nif (defined \$dl_lock_target \&\& defined \$dl_lock_name) {\n    my \$lock_dir = "\$dl_lock_target\/.locks";\n    mkdir \$lock_dir unless -d \$lock_dir;\n    if (-d \$lock_dir) {\n        my \$lock_file = \$lock_dir . "\/" . \$dl_lock_name;\n        \$lock_file =~ s\/[^A-Za-z0-9._-]\/_\/g;\n        open(my \$dl_lock_fh, ">>", \$lock_file) or die "Cannot open download lock \$lock_file: \$!\\n";\n        flock(\$dl_lock_fh, LOCK_EX) or die "Cannot lock \$lock_file: \$!\\n";\n    }\n}\n/' "$dl"
+	if grep -q 'OPENWRT_DOWNLOAD_LOCK_PATCH' "$dl"; then
+		echo "::info::download.pl lock patch applied: ${dl}"
+	else
+		echo "::warning::failed to patch download.pl locking in ${tree}"
+	fi
+}
+
 # Download the specified file $1 from OpenWRT site and save as $2, without checking checksum before downloading
 download_openwrt_file() {
 	mkdir -p "${MY_DOWNLOAD_DIR}"
@@ -647,11 +717,13 @@ download_apk() {
 	local URL_BASE="${OPENWRT_PACKAGES_URL}/$REPO"
 	local PACKAGES="$URL_BASE/Packages"
 
-	local PACKAGE_NAME=$(curl $PACKAGES 2>/dev/null | awk '/Filename: '${PKG_BN}'[a-f0-9_\-\.]+(x86_64|all).apk$/ {print $2}')
+	mkdir -p "$MY_DOWNLOAD_DIR/pkgs"
+	local PACKAGE_NAME=$(curl $PACKAGES 2>/dev/null | awk '/Filename: '${PKG_BN}'[a-f0-9_\-\.]+_?([a-z0-9_]+)?\.apk$/ {print $2; exit}')
+	[ -n "$PACKAGE_NAME" ] || { echo "::warning::download_apk: package ${PKG_BN} not found in ${PACKAGES}" >&2; return 1; }
 	local PACKAGE_URL="$URL_BASE/$PACKAGE_NAME"
 
-	rm -f $MY_DOWNLOAD_DIR/pkgs/$PACKAGE_NAME
-	wget $PACKAGE_URL -O $MY_DOWNLOAD_DIR/pkgs/$PACKAGE_NAME
+	rm -f "$MY_DOWNLOAD_DIR/pkgs/$PACKAGE_NAME"
+	wget "$PACKAGE_URL" -O "$MY_DOWNLOAD_DIR/pkgs/$PACKAGE_NAME"
 
 	echo $PACKAGE_NAME
 }

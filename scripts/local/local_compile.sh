@@ -271,6 +271,139 @@ ensure_local_cached_ib_sdk_env() {
   return 1
 }
 
+# Validate the essential build inputs before spending time compiling.  This
+# catches an unreachable/typo'd mirror, an empty manifest or an incomplete
+# SDK/IB extraction early.
+# Persistent variables contain container paths (/home/builder/...).  The
+# validator runs on the host (inside the per-target workspace), so translate
+# the bind-mount prefixes before checking local files.
+host_path() {
+  local p="$1"
+  case "$p" in
+    /home/builder/kbuilder) printf '%s\n' "${HOST_WORK_DIR}/.cache/kbuilder" ;;
+    /home/builder/kbuilder/*) printf '%s\n' "${HOST_WORK_DIR}/.cache/kbuilder/${p#/home/builder/kbuilder/}" ;;
+    /home/builder/openwrt_bin*) printf '%s\n' "${HOST_WORK_DIR}/openwrt_bin${p#/home/builder/openwrt_bin}" ;;
+    /home/builder/tmp*) printf '%s\n' "${HOST_WORK_DIR}/tmp${p#/home/builder/tmp}" ;;
+    *) printf '%s\n' "$p" ;;
+  esac
+}
+
+validate_build_inputs() {
+  [ "x${VALIDATE_BUILD_INPUTS:-1}" = "x1" ] || { log_step "Input validation disabled"; return 0; }
+  log_step "Validate build inputs"
+  [ -n "${OPENWRT_DOWNLOAD_SITE_URL:-}" ] || { echo "::error::OPENWRT_DOWNLOAD_SITE_URL is empty" >&2; return 1; }
+  [ -n "${OPENWRT_PACKAGES_URL:-}" ] || { echo "::error::OPENWRT_PACKAGES_URL is empty" >&2; return 1; }
+  local target_sha="${OPENWRT_DOWNLOAD_SITE_URL}/sha256sums"
+  local base_index="${OPENWRT_PACKAGES_URL}/base/packages.adb"
+  if ! curl -fsS --max-time 25 -o /dev/null "${target_sha}"; then
+    echo "::error::Cannot download target checksums: ${target_sha}" >&2
+    return 1
+  fi
+  if ! curl -fsS --max-time 25 -o /dev/null "${base_index}"; then
+    echo "::error::Cannot download base package index: ${base_index}" >&2
+    return 1
+  fi
+  local ib_host sdk_host
+  ib_host="$(host_path "${OPENWRT_IB_DIR:-}")"
+  [ -n "${OPENWRT_IB_DIR:-}" ] && [ -d "${ib_host}" ] || { echo "::error::ImageBuilder directory missing: ${OPENWRT_IB_DIR:-<empty>} (host: ${ib_host})" >&2; return 1; }
+  if [ "x${SDK_PREBUILT:-0}" != "x1" ]; then
+    sdk_host="$(host_path "${OPENWRT_SDK_DIR:-}")"
+    [ -n "${OPENWRT_SDK_DIR:-}" ] && [ -d "${sdk_host}" ] || { echo "::error::SDK directory missing: ${OPENWRT_SDK_DIR:-<empty>} (host: ${sdk_host})" >&2; return 1; }
+  fi
+  local mf mf_host
+  mf_host="$(host_path "${MY_DOWNLOAD_DIR:-}")"
+  mf="${mf_host}/${OPENWRT_MF_FILE:-}"
+  if [ -z "${OPENWRT_MF_FILE:-}" ] || [ ! -s "${mf}" ]; then
+    echo "::error::ImageBuilder manifest missing or empty: ${mf}" >&2
+    return 1
+  fi
+  local pkg_count
+  pkg_count="$(wc -w <<< "${OPENWRT_IB_PACKAGES:-}" | tr -d ' ')"
+  echo "::info::inputs OK: manifest=$(basename "${mf}") (${pkg_count} requested packages), IB=$(basename "${OPENWRT_IB_DIR}")"
+}
+
+# Print a short Markdown build report (firmware list/hashes and ccache stats).
+write_build_report() {
+  local report="$1" rc="$2" duration="$3" ver="$4"
+  local out_dir="$5"
+  local dk=(docker)
+  command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1 || dk=(sudo -n docker)
+  {
+    echo "# Build report: ${BUILD_TARGET}"
+    echo
+    echo "- Time: $(date -Is)"
+    echo "- OpenWrt: ${ver}"
+    echo "- Duration: ${duration}s"
+    echo "- Result: $([ "${rc}" = "0" ] && echo success || echo "failed (rc=${rc})")"
+    echo
+    if [ -d "${out_dir}" ]; then
+      echo "## Firmware files"
+      echo
+      local f size sha
+      shopt -s nullglob
+      for f in "${out_dir}"/*; do
+        [ -f "${f}" ] || continue
+        size="$(stat -c %s "${f}")"
+        sha="$(sha256sum "${f}" | awk '{print $1}')"
+        printf -- '- `%s` — %s bytes — sha256 `%s`
+' "$(basename "${f}")" "${size}" "${sha}"
+      done
+      shopt -u nullglob
+      echo
+    fi
+    echo "## ccache"
+    echo
+    echo '```'
+    local ccache_bin=""
+    ccache_bin="$("${dk[@]}" exec -u 0 "openwrt-builder-${BUILD_TARGET}" bash -lc "find /home/builder/kbuilder/${BUILD_TARGET}/sdk -maxdepth 6 -path '*/staging_dir/host/bin/ccache' -type f -print -quit" 2>/dev/null | tr -d '\r')"
+    if [ -n "${ccache_bin}" ]; then
+      "${dk[@]}" exec -u 0 -e CCACHE_DIR=/home/builder/kbuilder/_ccache "openwrt-builder-${BUILD_TARGET}" "${ccache_bin}" -s 2>/dev/null | head -n 20 || true
+    else
+      echo "(SDK ccache binary not found in container)"
+    fi
+    echo '```'
+  } > "${report}"
+}
+
+finalize_workspace_outputs() {
+  local rc="$1" started="$2" main="$3" ws_repo="$4"
+  local duration=$(( $(date +%s) - started ))
+  local ws_out="${ws_repo}/openwrt_firmware"
+  local main_out="${main}/openwrt_firmware/${BUILD_TARGET}"
+  local report_dir="${main}/.cache/build-reports"
+  mkdir -p "${report_dir}"
+  local ver
+  ver="$(sed -n 's/^REPO_VERSION="\(.*\)"/\1/p' "${ws_repo}/.local_env/_persistent_vars.sh" 2>/dev/null | head -n1)"
+  [ -n "${ver}" ] || ver="$(sed -n 's/^[[:space:]]*REPO_VERSION[[:space:]]*=[[:space:]]*"\{0,1\}\([^"#[:space:]]*\)"\{0,1\}.*/\1/p' "${main}/user/${BUILD_TARGET}/settings.ini" 2>/dev/null | head -n1)"
+  [ -n "${ver}" ] || ver="unknown"
+  ver="$(printf '%s' "${ver}" | tr -c 'A-Za-z0-9._-' '_')"
+  local stamp="$(date +%Y%m%d-%H%M%S)"
+  if [ "${rc}" = "0" ] && [ -d "${ws_out}" ]; then
+    mkdir -p "${main_out}" "${main_out}/versions"
+    rsync -a --delete --exclude '/versions/' --exclude '/latest' --exclude 'BUILD-REPORT.md' "${ws_out}/" "${main_out}/"
+    rm -rf "${main_out}/versions/${ver}"
+    mkdir -p "${main_out}/versions/${ver}"
+    rsync -a "${ws_out}/" "${main_out}/versions/${ver}/"
+    ln -sfn "versions/${ver}" "${main_out}/latest"
+    local keep="${KEEP_FIRMWARE_VERSIONS:-3}"
+    local -a vers=()
+    mapfile -t vers < <(find "${main_out}/versions" -mindepth 1 -maxdepth 1 -type d -printf '%T@ %p\n' | sort -nr | cut -d' ' -f2-)
+    local i
+    for ((i = keep; i < ${#vers[@]}; i++)); do
+      [ -n "${vers[$i]}" ] && rm -rf "${vers[$i]}" || true
+    done
+    write_build_report "${main_out}/BUILD-REPORT.md" "${rc}" "${duration}" "${ver}" "${ws_out}"
+    cp -f "${main_out}/BUILD-REPORT.md" "${main_out}/versions/${ver}/BUILD-REPORT.md" 2>/dev/null || true
+    cp -f "${main_out}/BUILD-REPORT.md" "${report_dir}/${BUILD_TARGET}-${ver}.md" 2>/dev/null || true
+    log_step "Build report: ${main_out}/BUILD-REPORT.md"
+    echo "Firmware collected: ${main_out}/ (latest -> versions/${ver})"
+  else
+    local fail_report="${report_dir}/${BUILD_TARGET}-failed-${stamp}.md"
+    [ -d "${ws_out}" ] && write_build_report "${fail_report}" "${rc}" "${duration}" "${ver}" "${ws_out}" || true
+    [ -f "${fail_report}" ] && log_step "Build report: ${fail_report}"
+  fi
+}
+
 ########################################################################
 # Main
 ########################################################################
@@ -289,6 +422,7 @@ REMOVE_CONTAINER_BEFORE=0
 REMOVE_CONTAINER_AFTER=0
 CLEAN_CACHE=0
 START_STEP="01"
+ORIGINAL_ARGS=("$@")
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -389,7 +523,47 @@ LOCAL_CACHE_DIR="${HOST_WORK_DIR}/.cache"
 LOCAL_KOUHJ_SRC_DIR="${HOST_WORK_DIR}/kouhj_src"
 KOUHJ_SRC_REPO_URL="${KOUHJ_SRC_REPO_URL:-https://github.com/kouhj/kouhj_openwrt_packages.git}"
 
-if [ "${CLEAN_CACHE}" = "1" ]; then
+# Every standard target runs in its own workspace below the shared cache:
+#   .cache/targets/<target>/repo  (scripts, user/{default,target,current}, .local_env,
+#                                  openwrt_bin, openwrt_firmware, tmp, kouhj_src)
+#   .cache/targets/<target>/repo/.cache -> main .cache (shared read-mostly caches)
+# Parallel builds therefore never touch the same user/current or persistent env.
+if [ "x${KBUILDER_IN_TARGET_WORKSPACE:-0}" != "x1" ] && [ "x${KBUILDER_WORKSPACE_DISABLE:-0}" != "x1" ] && [ "${BUILD_MODE}" = "normal" ]; then
+  MAIN_WORK_DIR="${HOST_WORK_DIR}"
+  WS_ROOT="${MAIN_WORK_DIR}/.cache/targets/${BUILD_TARGET}"
+  WS_REPO="${WS_ROOT}/repo"
+  if [ "${CLEAN_CACHE}" = "1" ] && [ "x${KBUILDER_CLEAN_DONE:-0}" != "x1" ]; then
+    log_step "Cleaning all local cache/state"
+    rm -rf "${LOCAL_CACHE_DIR}" "${LOCAL_ENV_DIR}"
+    export KBUILDER_CLEAN_DONE=1
+    rm -rf "${WS_ROOT}"
+  fi
+  log_step "Per-target workspace: ${WS_REPO}"
+  mkdir -p "${WS_REPO}" "${WS_REPO}/.local_env" "${WS_REPO}/openwrt_bin" "${WS_REPO}/tmp" "${MAIN_WORK_DIR}/openwrt_firmware"
+  rsync -a --delete --exclude '/current/' "${MAIN_WORK_DIR}/scripts/" "${WS_REPO}/scripts/"
+  rsync -a --delete --exclude '/current/' "${MAIN_WORK_DIR}/user/" "${WS_REPO}/user/"
+  if [ -d "${MAIN_WORK_DIR}/kouhj_src/.git" ]; then
+    rsync -a --delete "${MAIN_WORK_DIR}/kouhj_src/" "${WS_REPO}/kouhj_src/"
+  fi
+  if [ ! -e "${WS_REPO}/.cache" ] || [ ! -L "${WS_REPO}/.cache" ]; then
+    rm -rf "${WS_REPO}/.cache"
+    ln -sfn "${MAIN_WORK_DIR}/.cache" "${WS_REPO}/.cache"
+  fi
+  if [ "${START_STEP}" = "01" ]; then
+    rm -rf "${WS_REPO}/openwrt_firmware"
+  fi
+  mkdir -p "${WS_REPO}/openwrt_firmware"
+  _ws_started="$(date +%s)"
+  set +e
+  KBUILDER_IN_TARGET_WORKSPACE=1 KBUILDER_CLEAN_DONE=1 KBUILDER_MAIN_WORK_DIR="${MAIN_WORK_DIR}" \
+    HOST_TMP_DIR="${WS_REPO}/tmp" bash "${WS_REPO}/scripts/local/local_compile.sh" "${ORIGINAL_ARGS[@]}"
+  _ws_rc=$?
+  set -e
+  finalize_workspace_outputs "${_ws_rc}" "${_ws_started}" "${MAIN_WORK_DIR}" "${WS_REPO}" || true
+  exit "${_ws_rc}"
+fi
+
+if [ "${CLEAN_CACHE}" = "1" ] && [ "x${KBUILDER_CLEAN_DONE:-0}" != "x1" ]; then
   log_step "Cleaning all local cache/state"
   rm -rf "${LOCAL_CACHE_DIR}"
   rm -rf "${LOCAL_ENV_DIR}"
@@ -493,6 +667,15 @@ fi
 
 persistent_env_load
 
+# When resuming from a step later than 06, init_runner.sh is not executed, so
+# persist an explicit COMPILE_THREADS here and make sure docker_exec forwards
+# it to the builder container.
+if [ -n "${EXPLICIT_COMPILE_THREADS:-}" ]; then
+  export COMPILE_THREADS="${EXPLICIT_COMPILE_THREADS}"
+  DK_EXEC_ENVS="$(tr ' ' '\n' <<< "${DK_EXEC_ENVS:-} COMPILE_THREADS" | LC_ALL=C sort -u | tr '\n' ' ')"
+  persistent_env_set COMPILE_THREADS DK_EXEC_ENVS
+fi
+
 if [ "${REMOVE_CONTAINER_BEFORE}" = "1" ] && [ -n "${BUILDER_CONTAINER_ID:-}" ] && docker container inspect "${BUILDER_CONTAINER_ID}" >/dev/null 2>&1; then
   log_step "Removing container before run: ${BUILDER_CONTAINER_ID}"
   docker rm -f "${BUILDER_CONTAINER_ID}" >/dev/null 2>&1 || true
@@ -537,6 +720,9 @@ if should_run_step "10" && { [ "${DOWNLOAD_PACKAGES}" = "1" ] || [ "${START_STEP
 fi
 
 if should_run_step "11"; then
+  if [ "${BUILD_MODE}" = "normal" ]; then
+    validate_build_inputs || exit 1
+  fi
   log_step "Compile (${BUILD_MODE}, ${COMPILE_MODE})"
   # shellcheck disable=SC1090
   source "${SCRIPT_DIR}/../host/docker.sh"

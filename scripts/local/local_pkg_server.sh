@@ -20,7 +20,16 @@
 # are available; otherwise it runs as a nohup background process with a pidfile.
 set -euo pipefail
 
-ROOT="${OPENWRT_LOCAL_MIRROR_ROOT:-/mnt/vfs/openwrt}"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
+ROOT="${OPENWRT_LOCAL_MIRROR_ROOT:-}"
+if [ -z "${ROOT}" ]; then
+  # target-agnostic default: first existing mirror root, then a repo-local dir
+  for candidate in /mnt/vfs/openwrt "${REPO_ROOT}/.cache/mirror" "${HOME:-/tmp}/openwrt-mirror"; do
+    if [ -d "${candidate}" ]; then ROOT="${candidate}"; break; fi
+  done
+fi
+ROOT="${ROOT:-${REPO_ROOT}/.cache/mirror}"
 PORT="${OPENWRT_LOCAL_PKG_PORT:-8080}"
 BIND="${OPENWRT_LOCAL_PKG_BIND:-0.0.0.0}"
 PIDFILE="${ROOT}/.pkg-server.pid"
@@ -59,7 +68,8 @@ Group=$(id -gn)
 WantedBy=multi-user.target
 EOF
   sudo -n systemctl daemon-reload
-  sudo -n systemctl enable --now "${UNIT}"
+  sudo -n systemctl enable "${UNIT}"
+  sudo -n systemctl restart "${UNIT}"
 }
 
 start_nohup() {

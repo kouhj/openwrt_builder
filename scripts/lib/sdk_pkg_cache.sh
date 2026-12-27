@@ -26,7 +26,7 @@
 #     ImageBuilder see the same files as after a normal build.
 #
 # Environment:
-#   SDK_PKG_CACHE=0|1            enable/disable (default 1)
+#   SDK_PKG_CACHE=0|1            enable/disable (default 0: ccache is the primary cache)
 #   SDK_PKG_CACHE_REPO_DIR       cache directory or git clone (default
 #                                ${BUILDER_WORK_DIR}/kbuilder/pkg_cache_repo)
 #   SDK_PKG_CACHE_REPO_URL       git repo to clone/push (default
@@ -38,7 +38,7 @@
 #   SDK_PKG_CACHE_KEEP_VERSIONS  versions kept per package/target (default 3)
 
 sdk_pkg_cache_enabled() {
-  [ "x${SDK_PKG_CACHE:-1}" != "x0" ]
+  [ "x${SDK_PKG_CACHE:-0}" = "x1" ]
 }
 
 sdk_pkg_cache_repo_dir() {

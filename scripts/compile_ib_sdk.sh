@@ -87,6 +87,7 @@ else
 echo "::info::Compiling SDK"
 # Restore previously built dependency packages (libreadline, openssl, ...) so
 # they do not have to be compiled again.
+patch_openwrt_download_lock "${OPENWRT_SDK_DIR}" || true
 sdk_pkg_cache_prepare_repo
 sdk_pkg_cache_restore "${OPENWRT_SDK_DIR}" "${BUILD_TARGET}"
 cd "${OPENWRT_SDK_DIR}"
@@ -99,23 +100,65 @@ echo "Start Compiling..."
 # A just-regenerated configuration forces package/kernel/linux to clean-build.
 # Build it first: otherwise a parallel `world` can build a kmod package and have
 # its build dir removed by the kernel rebuild.
-if [ -f "${OPENWRT_SDK_DIR}/.config-regenerated" ]; then
-  echo "::info::Fresh SDK configuration: building package/kernel/linux first"
-  compile "package/kernel/linux/compile" || true
-  rm -f "${OPENWRT_SDK_DIR}/.config-regenerated"
-fi
-if [ "x${SDK_SELECTIVE:-0}" = "x1" ]; then
-  # Only build the packages that come from our own feeds (plus their dependency
+if [ "x${SDK_SELECTIVE:-1}" = "x1" ]; then
+  # Only build packages that come from our own feeds (plus their dependency
   # closure, resolved by make). Everything else the ImageBuilder installs is a
-  # pre-built official package.
-  selective_targets=("package/kernel/linux/compile")
+  # pre-built official package: the official target kmods already live in the
+  # target packages repository. Building package/kernel/linux here would
+  # clean-build every kmod in the SDK config (~10 minutes on x86-64) for
+  # output we never install. Set SDK_SELECTIVE_KERNEL=1 only when a local
+  # package needs a locally rebuilt kernel/kmod tree.
+  selective_targets=()
+  if [ "x${SDK_SELECTIVE_KERNEL:-0}" = "x1" ]; then
+    selective_targets+=("package/kernel/linux/compile")
+  fi
+  requested_packages=" ${OPENWRT_IB_PACKAGES:-} "
   for feed in ${SDK_SELECTIVE_FEEDS:-kouhj openappfilter}; do
     for mk in "${OPENWRT_SDK_DIR}"/package/feeds/"${feed}"/*/Makefile; do
       [ -f "${mk}" ] || continue
       pkgdir="$(basename "$(dirname "${mk}")")"
+      # Build only directories that provide at least one package requested by
+      # this target's manifest/settings.  A feed directory can contain several
+      # variants (for example ksoftethervpn and ksoftethervpn5); compiling all
+      # of them wasted time and pulled in kmod dependencies nobody installs.
+      if [ -n "${OPENWRT_IB_PACKAGES:-}" ]; then
+        dir_selected=0
+        # Package names come from define Package/<name> (normal packages), from
+        # PKG_NAME (luci packages include luci.mk), and from KernelPackage
+        # (kmod-<name>).  Check all of them so luci-app-oaf and kmod-oaf are
+        # not skipped while ksoftethervpn5 (nobody requested it) is skipped.
+        candidates="$(sed -n -E 's/^[[:space:]]*define[[:space:]]+Package\/([A-Za-z0-9_.+-]+)(\/[^ ]*)?[[:space:]]*$/\1/p' "${mk}")"
+        pkg_name_value="$(sed -n -E 's/^[[:space:]]*PKG_NAME[[:space:]]*:?=[[:space:]]*([^[:space:]]+).*/\1/p' "${mk}" | head -n 1)"
+        candidates="${candidates}
+${pkg_name_value}
+${pkgdir}
+kmod-${pkgdir}"
+        while IFS= read -r pkg_name; do
+          [ -n "${pkg_name}" ] || continue
+          case "${requested_packages}" in
+            *" ${pkg_name} "*) dir_selected=1; break ;;
+          esac
+        done <<< "${candidates}"
+        if [ "${dir_selected}" != "1" ]; then
+          echo "::info::Selective SDK build: skipping ${feed}/${pkgdir} (no requested package from this directory)"
+          continue
+        fi
+      fi
       selective_targets+=("package/feeds/${feed}/${pkgdir}/compile")
     done
   done
+  # A just-regenerated SDK configuration used to force a clean rebuild of
+  # package/kernel/linux. In selective mode it is skipped unless explicitly
+  # requested; drop the marker so later runs do not rebuild it either.
+  if [ -f "${OPENWRT_SDK_DIR}/.config-regenerated" ]; then
+    if [ "x${SDK_SELECTIVE_KERNEL:-0}" = "x1" ]; then
+      echo "::info::Fresh SDK configuration: building package/kernel/linux first"
+      compile "package/kernel/linux/compile" || true
+    else
+      echo "::info::Fresh SDK configuration: selective mode skips package/kernel/linux (official kmods come from the target repo)"
+    fi
+    rm -f "${OPENWRT_SDK_DIR}/.config-regenerated"
+  fi
   echo "::info::Selective SDK build (${#selective_targets[@]} targets)"
   if ! compile "${selective_targets[@]}" "package/index"; then
     echo "::warning::selective SDK build failed; falling back to world"
@@ -163,14 +206,10 @@ set -e
 if [ "$ib_rc" -ne 0 ] && grep -q 'no such package' "$IB_MAKE_LOG"; then
   missing_pkgs=$(sed -n -E 's/^\s*([^ ]+) \(no such package\):$/\1/p' "$IB_MAKE_LOG" | tr '\n' ' ')
   if [ -n "$missing_pkgs" ]; then
-    echo "::warning::Removing unavailable packages and retrying image build: $missing_pkgs"
-    for pkg in $missing_pkgs; do
-      OPENWRT_IB_PACKAGES="$(delete_word_from_string "$OPENWRT_IB_PACKAGES" "$pkg")"
-    done
-    set +e
-    run_ib_make_image 2>&1 | tee "$IB_MAKE_LOG"
-    ib_rc=${PIPESTATUS[0]}
-    set -e
+    echo "::error::Package list references packages unavailable in the configured repositories: $missing_pkgs" >&2
+    echo "::error::Fix the package list/mirror index; the build will not silently drop packages." >&2
+    rm -f "$IB_MAKE_LOG"
+    exit 1
   fi
 fi
 

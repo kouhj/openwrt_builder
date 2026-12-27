@@ -147,7 +147,13 @@ prepare_target() {
   # Space separated packages appended to the ImageBuilder package list (they
   # must already exist in the package mirror).
   IB_EXTRA_PACKAGES="${IB_EXTRA_PACKAGES:-}"
-  SETTING_VARS=( "${NECESSARY_SETTING_VARS[@]}" OPT_UPLOAD_CONFIG SDK_PREBUILT IB_MANIFEST_ONLY IB_EXTRA_PACKAGES )
+  # Speed/robustness knobs. Defaults are on; they can be overridden in
+  # user/<target>/settings.ini or the environment.
+  ENABLE_CCACHE="${ENABLE_CCACHE:-1}"
+  SDK_SELECTIVE="${SDK_SELECTIVE:-1}"
+  SDK_SELECTIVE_FEEDS="${SDK_SELECTIVE_FEEDS:-}"
+  VALIDATE_BUILD_INPUTS="${VALIDATE_BUILD_INPUTS:-1}"
+  SETTING_VARS=( "${NECESSARY_SETTING_VARS[@]}" OPT_UPLOAD_CONFIG SDK_PREBUILT IB_MANIFEST_ONLY IB_EXTRA_PACKAGES ENABLE_CCACHE SDK_SELECTIVE SDK_SELECTIVE_FEEDS VALIDATE_BUILD_INPUTS )
   [ ! -f "${HOST_WORK_DIR}/user/${BUILD_TARGET}/settings.ini" ] || _source_vars "${HOST_WORK_DIR}/user/${BUILD_TARGET}/settings.ini" "${SETTING_VARS[@]}"
   _source_vars "${HOST_WORK_DIR}/user/${BUILD_TARGET}/settings.ini" "${SETTING_VARS[@]}"
   setting_missing_vars="$(_check_missing_vars "${NECESSARY_SETTING_VARS[@]}")"
@@ -233,8 +239,10 @@ main() {
   if [ -n "${COMPILE_THREADS:-}" ]; then
     persistent_env_set COMPILE_THREADS
     append_docker_exec_env COMPILE_THREADS
-  append_docker_exec_env SDK_PKG_CACHE SDK_PKG_CACHE_REPO_DIR SDK_PKG_CACHE_REPO_URL SDK_PKG_CACHE_PACKAGES
   fi
+  # Package-cache switches are read by scripts inside the builder container.
+  persistent_env_set SDK_PKG_CACHE SDK_PKG_CACHE_REPO_DIR SDK_PKG_CACHE_REPO_URL SDK_PKG_CACHE_PACKAGES
+  append_docker_exec_env SDK_PKG_CACHE SDK_PKG_CACHE_REPO_DIR SDK_PKG_CACHE_REPO_URL SDK_PKG_CACHE_PACKAGES
 }
 
 if [ "x$1" = "xmain" ]; then
