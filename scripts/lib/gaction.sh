@@ -34,7 +34,9 @@ WORKFLOW_LOCAL_DIR=$(dirname "${GITHUB_ENV}")
 #  PERSISTENT_VARS_FILE="${HOST_TMP_DIR}/${PERSISTENT_VARS_FILE_BASENAME}"
 #fi
 PERSISTENT_VARS_FILE=${WORKFLOW_LOCAL_DIR}"/$PERSISTENT_VARS_FILE_BASENAME"
-[ -f "$GITHUB_ENV" ] && source "$GITHUB_ENV"
+# PERSISTENT_VARS_FILE is shell-quoted and safe to source. GITHUB_ENV is
+# written in the raw Key=Value format required by the Actions runner (and is
+# not necessarily valid shell), so never source GITHUB_ENV here.
 [ -f "$PERSISTENT_VARS_FILE" ] && source "$PERSISTENT_VARS_FILE"
 echo -e "GITHUB_ENV: $GITHUB_ENV\nPERSISTENT_VARS_FILE: $PERSISTENT_VARS_FILE"
 
@@ -56,7 +58,15 @@ __save_var_to_file() {
       fi
     fi
     awk -v key="${var_name}" -F= '$1 != key { print $0 }' "$var_file" > "$TMP_ENV_FILE"
-    printf '%s=%s\n' "${var_name}" "$(_quote_env_value "${var_value}")" >> "$TMP_ENV_FILE"
+    if [ "$var_file" = "$GITHUB_ENV" ]; then
+      # The Actions runner reads GITHUB_ENV literally: quoting the value here
+      # would make env.SKIP_TARGET/'0' (and every other if:) compare against
+      # "\"0\"" instead of 0. Newlines were already percent-encoded by
+      # persistent_env_set, so write the raw Key=Value line.
+      printf '%s=%s\n' "${var_name}" "${var_value}" >> "$TMP_ENV_FILE"
+    else
+      printf '%s=%s\n' "${var_name}" "$(_quote_env_value "${var_value}")" >> "$TMP_ENV_FILE"
+    fi
     cat "$TMP_ENV_FILE" > "$var_file"
     rm -f "$TMP_ENV_FILE"
 }
