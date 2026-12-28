@@ -79,7 +79,7 @@ if [ "x${OPENWRT_CUR_DIR}" != "x${OPENWRT_COMPILE_DIR}" ] && [ -d "${OPENWRT_COM
   git -C "${OPENWRT_CUR_DIR}" fetch
   git -C "${OPENWRT_CUR_DIR}" checkout "${REPO_BRANCH}"
 else
-  if [ -d "${OPENWRT_CUR_DIR}/.git" ]; then
+  if [ -d "${OPENWRT_CUR_DIR}/.git" ] && git -C "${OPENWRT_CUR_DIR}" rev-parse --verify HEAD >/dev/null 2>&1; then
     if [ -n "${_pin_tag}" ]; then
       # The pinned checkout is a detached tag, so "git pull" fails with
       # "You are not currently on a branch". The tag is immutable; just make
@@ -89,7 +89,26 @@ else
       git -C "${OPENWRT_CUR_DIR}" pull
     fi
   else
-    git clone -b "${REPO_BRANCH}" "${REPO_URL}" "${OPENWRT_CUR_DIR}"
+    # A full OpenWrt clone carries years of history (hundreds of MiB); over
+    # the lab proxy it takes hours and often dies with curl 18 / early EOF.
+    # The build only needs one release commit, so clone shallowly and retry.
+    # When REPO_VERSION is a release, check out its tag directly instead of
+    # downloading REPO_BRANCH first and then fetching the tag separately.
+    _clone_ok=0
+    for _attempt in 1 2 3; do
+      rm -rf "${OPENWRT_CUR_DIR}"
+      if [ -n "${_pin_tag}" ]; then
+        if git clone --depth 1 --branch "${_pin_tag}" "${REPO_URL}" "${OPENWRT_CUR_DIR}"; then _clone_ok=1; break; fi
+      else
+        if git clone --depth 1 --branch "${REPO_BRANCH}" "${REPO_URL}" "${OPENWRT_CUR_DIR}"; then _clone_ok=1; break; fi
+      fi
+      echo "::warning::OpenWrt source clone failed (attempt ${_attempt}/3); retrying" >&2
+      sleep 5
+    done
+    if [ "${_clone_ok}" != "1" ]; then
+      echo "::error::failed to clone OpenWrt source ${REPO_URL} (${_pin_tag:-${REPO_BRANCH}})" >&2
+      exit 1
+    fi
   fi
 fi
 

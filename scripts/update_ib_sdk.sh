@@ -110,7 +110,7 @@ ensure_sdk_dl_cache() {
 
   # On a fresh SDK the project's git-based source cache has to be fetched once.
   if [ ! -d "${OPENWRT_SDK_DIR}/dl/.git" ] && [ -z "$(ls -A "${OPENWRT_SDK_DIR}/dl" 2>/dev/null)" ]; then
-    ( cd "${OPENWRT_SDK_DIR}" && git clone https://github.com/kouhj/dl_cache.git dl )
+    ( cd "${OPENWRT_SDK_DIR}" && git clone --depth 1 https://github.com/kouhj/dl_cache.git dl )
   fi
 
   [ -d "${MY_DOWNLOAD_DIR}/sdk" ] || return 0
